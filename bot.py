@@ -317,7 +317,8 @@ map_keyboard = InlineKeyboardMarkup(inline_keyboard=[
         InlineKeyboardButton(text="🚍 EasyWay", url="https://www.eway.in.ua/ua/cities/frankivsk")
     ],
     [
-        InlineKeyboardButton(text="🚨 Мапа тривог", url="https://map.ukrainealarm.com/")
+        InlineKeyboardButton(text="🚨 Мапа тривог", url="https://map.ukrainealarm.com/"),
+        InlineKeyboardButton(text="🚨 Alerts.in.ua", url="https://alerts.in.ua/")
     ]
 ])
 
@@ -548,7 +549,6 @@ async def cancel_feedback(callback: types.CallbackQuery, state: FSMContext):
 
 @dp.message(FeedbackState.waiting_feedback, F.text & ~F.text.startswith("/"))
 async def receive_feedback(message: types.Message, state: FSMContext):
-    # Якщо користувач натиснув іншу кнопку головного меню — скидаємо стан і передаємо далі
     if message.text in MENU_BUTTONS:
         await state.clear()
         raise SkipHandler
@@ -627,6 +627,8 @@ async def start_admin_reply_by_uid(callback: types.CallbackQuery, state: FSMCont
 
 # Функція перевірки повітряної тривоги в Івано-Франківську (офіційний API з токеном + резерв через канал сповіщень)
 def _check_alarm_sync() -> bool:
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+
     if ALERTS_TOKEN:
         try:
             resp = requests.get(
@@ -660,7 +662,6 @@ def _check_alarm_sync() -> bool:
         logging.warning("ALERTS_TOKEN не задано — використовується резервна перевірка через канал тривог")
 
     try:
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
         resp = requests.get("https://t.me/s/air_alert_ua", headers=headers, timeout=10)
         if resp.status_code == 200:
             soup = BeautifulSoup(resp.text, "html.parser")
@@ -677,19 +678,21 @@ def _check_alarm_sync() -> bool:
                     if "відбій" in msg or "🟢" in msg:
                         logging.info("Канал тривог: знайдено відбій для Івано-Франківська")
                         return False
-                    if "повітряна тривога" in msg or "🔴" in msg:
+                    if "тривог" in msg or "🔴" in msg:
                         logging.info("Канал тривог: знайдено тривогу для Івано-Франківська")
                         return True
 
             for msg in reversed(messages[-5:]):
-                if "відбій" in msg and ("всіх областях" in msg or "україн" in msg):
+                if "відбій" in msg and ("всіх областях" in msg or "україн" in msg or "захід" in msg):
                     return False
-                if ("повітряна тривога" in msg or "🔴" in msg) and (
+                if ("тривог" in msg or "🔴" in msg) and (
                     "всіх областях" in msg
                     or "по всій україні" in msg
                     or "масштабна" in msg
+                    or "західн" in msg
+                    or "захід" in msg
                 ):
-                    logging.info("Канал тривог: зафіксовано масштабну тривогу")
+                    logging.info("Канал тривог: зафіксовано регіональну/масштабну тривогу")
                     return True
 
             logging.info("Канал тривог: активної тривоги не знайдено")
@@ -1110,7 +1113,8 @@ async def choose_stop(callback: types.CallbackQuery):
             InlineKeyboardButton(text="🚍 EasyWay", url="https://www.eway.in.ua/ua/cities/frankivsk")
         ],
         [
-            InlineKeyboardButton(text="🚨 Мапа тривог", url="https://map.ukrainealarm.com/")
+            InlineKeyboardButton(text="🚨 Мапа тривог", url="https://map.ukrainealarm.com/"),
+            InlineKeyboardButton(text="🚨 Alerts.in.ua", url="https://alerts.in.ua/")
         ]
     ])
 
@@ -1124,8 +1128,6 @@ async def choose_stop(callback: types.CallbackQuery):
 async def receive_custom_time(message: types.Message, state: FSMContext):
     text = message.text.strip()
 
-    # Якщо це не число (наприклад, назва зупинки чи команда) — виходимо зі стану
-    # і віддаємо повідомлення далі, на звичайний пошук зупинки
     if not (text.isascii() and text.isdigit()):
         await state.clear()
         raise SkipHandler
@@ -1288,16 +1290,10 @@ def _format_stop_live_line(sub: dict, index_label: str | None = None) -> str:
 
 
 def build_subscriptions_view(user_id: str, selected_route_key: str | None = None):
-    """
-    Повертає (текст, клавіатура) зі списком підписок користувача.
-    Якщо selected_route_key не задано — кожен маршрут представлений ОДНІЄЮ кнопкою,
-    навіть якщо в ньому збережено кілька зупинок.
-    """
     user_subs = subscriptions.get(user_id, [])
     if not user_subs:
         return "У вас ще немає збережених зупинок. Натисніть «🚎 Маршрути», щоб додати.", None
 
-    # Групуємо підписки зі збереженням порядку появи маршруту та оригінальних індексів
     grouped_routes: list[tuple[str, list[tuple[int, dict]]]] = []
     route_positions: dict[str, int] = {}
 
@@ -1310,7 +1306,6 @@ def build_subscriptions_view(user_id: str, selected_route_key: str | None = None
 
     buttons = []
 
-    # Якщо відкрито перегляд конкретного маршруту (наприклад, 3 зупинки маршруту №43 в одній кнопці)
     if selected_route_key is not None:
         matched_group = next(((rk, items) for rk, items in grouped_routes if rk == selected_route_key), None)
         if not matched_group:
@@ -1342,12 +1337,12 @@ def build_subscriptions_view(user_id: str, selected_route_key: str | None = None
                 InlineKeyboardButton(text="🚍 EasyWay", url="https://www.eway.in.ua/ua/cities/frankivsk")
             ],
             [
-                InlineKeyboardButton(text="🚨 Мапа тривог", url="https://map.ukrainealarm.com/")
+                InlineKeyboardButton(text="🚨 Мапа тривог", url="https://map.ukrainealarm.com/"),
+                InlineKeyboardButton(text="🚨 Alerts.in.ua", url="https://alerts.in.ua/")
             ]
         ])
         return text, InlineKeyboardMarkup(inline_keyboard=buttons)
 
-    # Загальний вигляд: одна кнопка на кожен маршрут
     text = "Ваші збережені маршрути та зупинки:\n\n"
 
     any_active = any(sub.get("active", True) for sub in user_subs)
@@ -1400,7 +1395,8 @@ def build_subscriptions_view(user_id: str, selected_route_key: str | None = None
             InlineKeyboardButton(text="🚍 EasyWay", url="https://www.eway.in.ua/ua/cities/frankivsk")
         ],
         [
-            InlineKeyboardButton(text="🚨 Мапа тривог", url="https://map.ukrainealarm.com/")
+            InlineKeyboardButton(text="🚨 Мапа тривог", url="https://map.ukrainealarm.com/"),
+            InlineKeyboardButton(text="🚨 Alerts.in.ua", url="https://alerts.in.ua/")
         ]
     ])
     return text, InlineKeyboardMarkup(inline_keyboard=buttons)
@@ -1412,7 +1408,6 @@ async def show_subscriptions(
     edit: bool = False,
     selected_route_key: str | None = None,
 ):
-    """user_id передаємо окремо: у callback.message відправник — це сам бот, а не користувач."""
     try:
         text, kb = build_subscriptions_view(user_id, selected_route_key=selected_route_key)
         if edit:
@@ -1490,7 +1485,6 @@ async def delete_sub(callback: types.CallbackQuery):
         subscriptions[user_id].pop(idx)
         storage.save_subscriptions(subscriptions)
 
-    # Якщо в обраному маршруті більше не залишилось зупинок — повертаємось до загального списку маршрутів
     if return_route_key:
         remaining = [s for s in subscriptions.get(user_id, []) if _user_route_key(s) == return_route_key]
         if not remaining:
@@ -1506,7 +1500,6 @@ async def check_schedules():
     now = datetime.now(KYIV_TZ)
     can_notify_alarm = is_alarm_notification_allowed(now)
 
-    # Перевіряємо чи є зараз реальна тривога через API/резерв та враховуємо ручний режим
     if manual_alarm_override is True:
         api_alarm = False
         is_alarm = True
@@ -1526,7 +1519,10 @@ async def check_schedules():
                 user_alarm_status[user_id] = True
                 try:
                     alarm_kb = InlineKeyboardMarkup(inline_keyboard=[
-                        [InlineKeyboardButton(text="🚨 Мапа тривог", url="https://map.ukrainealarm.com/")]
+                        [
+                            InlineKeyboardButton(text="🚨 Мапа тривог", url="https://map.ukrainealarm.com/"),
+                            InlineKeyboardButton(text="🚨 Alerts.in.ua", url="https://alerts.in.ua/")
+                        ]
                     ])
                     await bot.send_message(
                         chat_id=int(user_id),
@@ -1578,7 +1574,6 @@ async def check_schedules():
     if is_alarm:
         return
 
-    # Перевіряємо, чи не минуло менше 60 хвилин після останнього реального відбою
     is_post_alarm = (
         last_all_clear_time is not None
         and (now - last_all_clear_time) < timedelta(hours=1)
@@ -1596,7 +1591,6 @@ async def check_schedules():
             route_num = str(sub["route"])
             dict_key = route_num if prefix == "t" else f"bus_{route_num}"
 
-            # Одна «битa» підписка не повинна ламати сповіщення всім іншим
             try:
                 route_data = schedules.get(dict_key, [])[int(sub["dir_id"])]
                 stop_info = route_data["stops"][int(sub["stop_idx"])]
@@ -1605,7 +1599,6 @@ async def check_schedules():
                 continue
             offset = stop_info["offset"]
 
-            # Буфер безпеки: +2 хвилини наперед
             safety_buffer = 2
             remind_before = sub["remind_before"] + safety_buffer
 
@@ -1626,7 +1619,6 @@ async def check_schedules():
                     )
                     reply_kb = None
 
-                    # Протягом 1 години після реального відбою попереджаємо про можливе відхилення від графіка
                     if is_post_alarm:
                         msg_text += (
                             "\n\n🚨 *Увага: після недавньої тривоги транспорт може бути відхилений від графіка "
