@@ -287,13 +287,13 @@ async def cmd_alarm_status(message: types.Message, state: FSMContext):
     mode_label = (
         "🔴 Ручний / тренувальний (/alarm_on)"
         if manual_alarm_override is True
-        else "🤖 Автоматично через API"
+        else "🤖 Автоматично через API / Карту"
     )
     clear_str = last_all_clear_time.strftime("%H:%M") if last_all_clear_time else "—"
     await message.answer(
         f"🚨 **Статус тривоги:** {'🔴 АКТИВНА' if effective_alarm else '🟢 НЕМАЄ'}\n"
         f"⚙️ **Режим:** {mode_label}\n"
-        f"🌐 **Дані API:** {'тривога' if api_alarm else 'спокійно'}\n"
+        f"🌐 **Дані карти / API:** {'тривога' if api_alarm else 'спокійно'}\n"
         f"🕒 **Останній відбій (реальний):** {clear_str}\n"
         f"⏳ **Попередження про відхилення (1 год після реального відбою):** {'так' if post_alarm_active else 'ні'}",
         parse_mode="Markdown",
@@ -625,10 +625,14 @@ async def start_admin_reply_by_uid(callback: types.CallbackQuery, state: FSMCont
     )
 
 
-# Функція перевірки повітряної тривоги в Івано-Франківську (офіційний API з токеном + резерв через канал сповіщень)
+# Функція перевірки повітряної тривоги в Івано-Франківську (офіційний API з токеном + публічні фіди карти + канали тривог)
 def _check_alarm_sync() -> bool:
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "application/json, text/plain, */*",
+    }
 
+    # 1. Офіційний API alerts.in.ua (якщо токен додано в Render)
     if ALERTS_TOKEN:
         try:
             resp = requests.get(
@@ -637,14 +641,12 @@ def _check_alarm_sync() -> bool:
                 timeout=8,
             )
             if resp.status_code == 200:
-                data = resp.json()
-                entries = data.get("alerts") or []
+                entries = resp.json().get("alerts") or []
                 for item in entries:
                     loc = str(item.get("location_title") or item.get("location_oblast") or "").lower()
                     oblast = str(item.get("location_oblast") or "").lower()
                     loc_type = str(item.get("location_type") or "").lower()
-                    alert_type = item.get("alert_type")
-                    if alert_type == "air_raid" and (
+                    if item.get("alert_type") == "air_raid" and (
                         "івано-франк" in loc
                         or "івано-франк" in oblast
                         or "франківщ" in loc
@@ -658,48 +660,79 @@ def _check_alarm_sync() -> bool:
             logging.warning(f"API alerts.in.ua повернув статус {resp.status_code}")
         except Exception as e:
             logging.error(f"Помилка API alerts.in.ua: {e}")
-    else:
-        logging.warning("ALERTS_TOKEN не задано — використовується резервна перевірка через канал тривог")
 
-    try:
-        resp = requests.get("https://t.me/s/air_alert_ua", headers=headers, timeout=10)
-        if resp.status_code == 200:
-            soup = BeautifulSoup(resp.text, "html.parser")
-            messages = [
-                div.get_text(" ", strip=True).lower()
-                for div in soup.select("div.tgme_widget_message_text")
-            ]
-            for msg in reversed(messages):
-                if (
-                    "івано-франківськ" in msg
-                    or "івано-франківська" in msg
-                    or "франківщина" in msg
-                ):
-                    if "відбій" in msg or "🟢" in msg:
-                        logging.info("Канал тривог: знайдено відбій для Івано-Франківська")
+    # 2. Публічні дані карти тривог (без токена — читає стан області, який малюється на карті)
+    map_feeds = [
+        "https://ubilling.net.ua/aerialalerts/",
+        "https://alerts.com.ua/api/states",
+    ]
+    for url in map_feeds:
+        try:
+            resp = requests.get(url, headers=headers, timeout=8)
+            if resp.status_code == 200:
+                data = resp.json()
+                states = data.get("states") if isinstance(data, dict) else None
+                if isinstance(states, dict):
+                    if_state = states.get("Івано-Франківська область")
+                    if isinstance(if_state, dict):
+                        active = bool(if_state.get("alertnow"))
+                        logging.info(f"Карта тривог ({url}): Івано-Франківська область = {active}")
+                        return active
+                if isinstance(states, list):
+                    for st in states:
+                        name = str(st.get("name") or "").lower()
+                        if "івано-франк" in name:
+                            active = bool(st.get("alert"))
+                            logging.info(f"Карта тривог ({url}): {name} = {active}")
+                            return active
+        except Exception as e:
+            logging.warning(f"Не вдалося отримати дані з {url}: {e}")
+
+    # 3. Резерв: перевірка офіційного обласного та загального каналів тривог у Telegram
+    channels = [
+        "https://t.me/s/air_alert_if",
+        "https://t.me/s/air_alert_ua",
+    ]
+    for ch_url in channels:
+        try:
+            resp = requests.get(ch_url, headers=headers, timeout=10)
+            if resp.status_code == 200:
+                soup = BeautifulSoup(resp.text, "html.parser")
+                messages = [
+                    div.get_text(" ", strip=True).lower()
+                    for div in soup.select("div.tgme_widget_message_text")
+                ]
+                is_if_channel = "air_alert_if" in ch_url
+                for msg in reversed(messages):
+                    has_if_name = (
+                        "івано-франківськ" in msg
+                        or "івано-франківська" in msg
+                        or "франківщина" in msg
+                    )
+                    if is_if_channel or has_if_name:
+                        if "відбій" in msg or "🟢" in msg:
+                            logging.info(f"Канал {ch_url}: знайдено відбій для Івано-Франківська")
+                            return False
+                        if "тривог" in msg or "🔴" in msg:
+                            logging.info(f"Канал {ch_url}: знайдено тривогу для Івано-Франківська")
+                            return True
+
+                for msg in reversed(messages[-5:]):
+                    if "відбій" in msg and ("всіх областях" in msg or "україн" in msg or "захід" in msg):
                         return False
-                    if "тривог" in msg or "🔴" in msg:
-                        logging.info("Канал тривог: знайдено тривогу для Івано-Франківська")
+                    if ("тривог" in msg or "🔴" in msg) and (
+                        "всіх областях" in msg
+                        or "по всій україні" in msg
+                        or "масштабна" in msg
+                        or "західн" in msg
+                        or "захід" in msg
+                    ):
+                        logging.info(f"Канал {ch_url}: зафіксовано регіональну/масштабну тривогу")
                         return True
+        except Exception as e:
+            logging.error(f"Помилка перевірки каналу {ch_url}: {e}")
 
-            for msg in reversed(messages[-5:]):
-                if "відбій" in msg and ("всіх областях" in msg or "україн" in msg or "захід" in msg):
-                    return False
-                if ("тривог" in msg or "🔴" in msg) and (
-                    "всіх областях" in msg
-                    or "по всій україні" in msg
-                    or "масштабна" in msg
-                    or "західн" in msg
-                    or "захід" in msg
-                ):
-                    logging.info("Канал тривог: зафіксовано регіональну/масштабну тривогу")
-                    return True
-
-            logging.info("Канал тривог: активної тривоги не знайдено")
-            return False
-        logging.warning(f"Канал тривог повернув статус {resp.status_code}")
-    except Exception as e:
-        logging.error(f"Помилка перевірки тривоги: {e}")
+    logging.info("Перевірка тривоги: активної тривоги не знайдено")
     return False
 
 
