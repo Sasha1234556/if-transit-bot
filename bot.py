@@ -626,31 +626,42 @@ async def start_admin_reply_by_uid(callback: types.CallbackQuery, state: FSMCont
 
 
 # Функція перевірки повітряної тривоги в Івано-Франківську (офіційний API з токеном + резерв через канал сповіщень)
-def check_ivano_frankivsk_alarm():
+def _check_alarm_sync() -> bool:
     if ALERTS_TOKEN:
         try:
             resp = requests.get(
                 "https://api.alerts.in.ua/v1/alerts/active.json",
                 headers={"Authorization": f"Bearer {ALERTS_TOKEN}"},
-                timeout=6,
+                timeout=8,
             )
             if resp.status_code == 200:
                 data = resp.json()
                 entries = data.get("alerts") or []
                 for item in entries:
                     loc = str(item.get("location_title") or item.get("location_oblast") or "").lower()
-                    if "івано-франк" in loc or "ivano-frank" in loc:
-                        if item.get("alert_type") == "air_raid":
-                            return True
+                    oblast = str(item.get("location_oblast") or "").lower()
+                    loc_type = str(item.get("location_type") or "").lower()
+                    alert_type = item.get("alert_type")
+                    if alert_type == "air_raid" and (
+                        "івано-франк" in loc
+                        or "івано-франк" in oblast
+                        or "франківщ" in loc
+                        or "ivano-frank" in loc
+                        or (loc_type == "ukraine" and ("україн" in loc or loc == ""))
+                    ):
+                        logging.info(f"API alerts.in.ua: активна тривога ({loc or oblast})")
+                        return True
+                logging.info("API alerts.in.ua: активної тривоги для Івано-Франківська не знайдено")
                 return False
-            else:
-                logging.warning(f"API alerts.in.ua повернув статус {resp.status_code}")
+            logging.warning(f"API alerts.in.ua повернув статус {resp.status_code}")
         except Exception as e:
             logging.error(f"Помилка API alerts.in.ua: {e}")
+    else:
+        logging.warning("ALERTS_TOKEN не задано — використовується резервна перевірка через канал тривог")
 
     try:
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-        resp = requests.get("https://t.me/s/air_alert_ua", headers=headers, timeout=8)
+        resp = requests.get("https://t.me/s/air_alert_ua", headers=headers, timeout=10)
         if resp.status_code == 200:
             soup = BeautifulSoup(resp.text, "html.parser")
             messages = [
@@ -658,17 +669,40 @@ def check_ivano_frankivsk_alarm():
                 for div in soup.select("div.tgme_widget_message_text")
             ]
             for msg in reversed(messages):
-                if "івано-франківськ" in msg:
+                if (
+                    "івано-франківськ" in msg
+                    or "івано-франківська" in msg
+                    or "франківщина" in msg
+                ):
                     if "відбій" in msg or "🟢" in msg:
+                        logging.info("Канал тривог: знайдено відбій для Івано-Франківська")
                         return False
                     if "повітряна тривога" in msg or "🔴" in msg:
+                        logging.info("Канал тривог: знайдено тривогу для Івано-Франківська")
                         return True
+
+            for msg in reversed(messages[-5:]):
+                if "відбій" in msg and ("всіх областях" in msg or "україн" in msg):
+                    return False
+                if ("повітряна тривога" in msg or "🔴" in msg) and (
+                    "всіх областях" in msg
+                    or "по всій україні" in msg
+                    or "масштабна" in msg
+                ):
+                    logging.info("Канал тривог: зафіксовано масштабну тривогу")
+                    return True
+
+            logging.info("Канал тривог: активної тривоги не знайдено")
             return False
-        else:
-            logging.warning(f"Канал тривог повернув статус {resp.status_code}")
+        logging.warning(f"Канал тривог повернув статус {resp.status_code}")
     except Exception as e:
         logging.error(f"Помилка перевірки тривоги: {e}")
     return False
+
+
+def check_ivano_frankivsk_alarm() -> bool:
+    """Синхронна обгортка перевірки тривоги."""
+    return _check_alarm_sync()
 
 
 def get_effective_alarm_status():
@@ -1472,12 +1506,16 @@ async def check_schedules():
     now = datetime.now(KYIV_TZ)
     can_notify_alarm = is_alarm_notification_allowed(now)
 
-    # Перевіряємо чи є зараз реальна тривога через API та враховуємо ручний режим
-    api_alarm = check_ivano_frankivsk_alarm()
-    if api_alarm:
-        was_real_alarm = True
+    # Перевіряємо чи є зараз реальна тривога через API/резерв та враховуємо ручний режим
+    if manual_alarm_override is True:
+        api_alarm = False
+        is_alarm = True
+    else:
+        api_alarm = await asyncio.to_thread(_check_alarm_sync)
+        if api_alarm:
+            was_real_alarm = True
+        is_alarm = api_alarm
 
-    is_alarm = True if manual_alarm_override is True else api_alarm
     last_effective_alarm_state = is_alarm
 
     for user_id in list(subscriptions.keys()):
