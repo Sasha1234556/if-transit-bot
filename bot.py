@@ -1548,6 +1548,8 @@ async def check_schedules():
         current_alarm_state = user_alarm_status.get(user_id, False)
 
         if is_alarm:
+            if manual_alarm_override is not True:
+                was_real_alarm = True
             if not current_alarm_state and can_notify_alarm:
                 user_alarm_status[user_id] = True
                 try:
