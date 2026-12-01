@@ -758,6 +758,11 @@ REROUTE_KEYWORDS = (
     "змінено рух",
     "зміненими схемами",
     "тимчасово змінено",
+    "зміна руху",
+    "змінено маршрут",
+    "змінено схему",
+    "обмежено рух",
+    "обмеження руху",
     "об'їзд",
     "об’їзд",
     "ремонтн",
@@ -767,12 +772,14 @@ REROUTE_KEYWORDS = (
     "відновлено рух",
     "відновили рух",
     "не курсують",
-    "зміна руху",
+    "не вийшли",
     "аварі",
     "дтп",
-    "затриму",
+    "затрим",
     "їдуть по",
     "прямують по",
+    "рух ускладнен",
+    "рух призупинен",
 )
 
 
@@ -992,11 +999,13 @@ async def check_eway_channel(force_latest: bool = False) -> str:
     for pid, txt in candidates:
         seen_ids.add(pid)
         low = txt.lower()
-        if not any(kw in low for kw in REROUTE_KEYWORDS):
-            continue
-
         route_keys = extract_routes_from_eway_text(txt)
         if not route_keys:
+            continue
+
+        has_reroute_kw = any(kw in low for kw in REROUTE_KEYWORDS)
+        has_context_cue = any(cue in low for cue in ("вул.", "просп.", "маршрут", "рух", "зупин"))
+        if not (has_reroute_kw or has_context_cue):
             continue
 
         is_restored = ("відновлено рух" in low) or ("відновили рух" in low)
