@@ -138,6 +138,20 @@ def save_feedback(entry: dict) -> None:
 
     _executor.submit(work)
 
+def save_all_feedbacks(feedbacks: list) -> None:
+    payload = json.dumps(feedbacks, ensure_ascii=False, indent=2)
+
+    def work():
+        if DATABASE_URL:
+            try:
+                _run(lambda cur: _upsert(cur, payload, FEEDBACK_KEY))
+                return
+            except Exception as e:
+                logging.error(f"Не вдалося оновити відгуки в базі: {e}. Записую у локальний файл.")
+        _write_local(payload, FEEDBACK_LOCAL_FILE)
+
+    _executor.submit(work)
+
 
 def load_users() -> dict:
     if not DATABASE_URL:

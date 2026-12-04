@@ -339,12 +339,11 @@ def cancel_feedback_kb():
     ])
 
 
-async def send_admin_feedback_history(target_message: types.Message):
-    """Показує адміністратору історію відгуків і кнопки швидкої відповіді користувачам."""
+def build_admin_feedback_view():
+    """Формує текст і клавіатуру історії відгуків для адміністратора."""
     feedbacks = storage.load_feedbacks()
     if not feedbacks:
-        await target_message.answer("📭 Поки що немає жодного збереженого відгуку.")
-        return
+        return "📭 Поки що немає жодного збереженого відгуку.", None
 
     indexed_recent = list(enumerate(feedbacks))[-10:]
     indexed_recent.reverse()
@@ -372,19 +371,78 @@ async def send_admin_feedback_history(target_message: types.Message):
             f"📝 {text}\n"
         )
 
+        row = []
         if uid:
             short_name = f"@{username}" if username else (full_name or str(uid))
-            short_name = short_name[:18]
-            buttons.append([
+            short_name = short_name[:12]
+            row.append(
                 InlineKeyboardButton(
-                    text=f"↩️ Відповісти #{real_idx + 1} ({short_name})",
+                    text=f"↩️ #{real_idx + 1} ({short_name})",
                     callback_data=f"fb_reply:{real_idx}",
                 )
-            ])
+            )
+        row.append(
+            InlineKeyboardButton(
+                text=f"🗑 Видалити #{real_idx + 1}",
+                callback_data=f"fb_del:{real_idx}",
+            )
+        )
+        buttons.append(row)
 
-    kb = InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None
+    buttons.append([
+        InlineKeyboardButton(text="🧹 Очистити всі відгуки", callback_data="fb_del_all")
+    ])
+
+    kb = InlineKeyboardMarkup(inline_keyboard=buttons)
     full_text = "\n".join(lines)[:4000]
-    await target_message.answer(full_text, reply_markup=kb)
+    return full_text, kb
+
+
+async def send_admin_feedback_history(target_message: types.Message, edit: bool = False):
+    """Показує адміністратору історію відгуків і кнопки швидкої відповіді / видалення."""
+    full_text, kb = build_admin_feedback_view()
+    if edit:
+        try:
+            await target_message.edit_text(full_text, reply_markup=kb)
+        except TelegramBadRequest:
+            pass
+    else:
+        await target_message.answer(full_text, reply_markup=kb)
+
+
+@dp.callback_query(F.data.startswith("fb_del:"))
+async def delete_single_feedback(callback: types.CallbackQuery):
+    if not ADMIN_ID or callback.from_user.id != ADMIN_ID:
+        await callback.answer("Недостатньо прав", show_alert=True)
+        return
+
+    try:
+        idx = int(callback.data.split(":")[1])
+    except (IndexError, ValueError):
+        await callback.answer("Некоректний запит", show_alert=True)
+        return
+
+    feedbacks = storage.load_feedbacks()
+    if idx < 0 or idx >= len(feedbacks):
+        await callback.answer("Відгук уже видалено", show_alert=True)
+        await send_admin_feedback_history(callback.message, edit=True)
+        return
+
+    feedbacks.pop(idx)
+    storage.save_all_feedbacks(feedbacks)
+    await callback.answer(f"🗑 Відгук #{idx + 1} видалено")
+    await send_admin_feedback_history(callback.message, edit=True)
+
+
+@dp.callback_query(F.data == "fb_del_all")
+async def delete_all_feedbacks(callback: types.CallbackQuery):
+    if not ADMIN_ID or callback.from_user.id != ADMIN_ID:
+        await callback.answer("Недостатньо прав", show_alert=True)
+        return
+
+    storage.save_all_feedbacks([])
+    await callback.answer("🧹 Усі відгуки очищено!")
+    await send_admin_feedback_history(callback.message, edit=True)
 
 
 @dp.message(Command("feedbacks"))
