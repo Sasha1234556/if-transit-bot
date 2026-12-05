@@ -1716,49 +1716,95 @@ async def check_schedules():
                     logging.error(f"Не вдалося надіслати сповіщення про жовтий рівень {user_id}: {e}")
             # При жовтому рівні не робимо continue — нагадування про транспорт працюють у звичному режимі!
 
+
         else:  # alarm_level == "none"
+
             if prev_state != "none" and can_notify_alarm:
+
                 user_alarm_status[user_id] = "none"
-                if prev_state == "red" and was_real_alarm:
-                    last_all_clear_time = now
-                    was_real_alarm = False
+
+                if prev_state == "red":
+
+                    if was_real_alarm:
+                        last_all_clear_time = now
+
                     try:
+
                         live_kb = InlineKeyboardMarkup(inline_keyboard=[
+
                             [
-                                InlineKeyboardButton(text="🗺 DozoR (Наживо)", url="https://city.dozor.tech/ua/iv-frankivsk/city"),
+
+                                InlineKeyboardButton(text="🗺 DozoR (Наживо)",
+                                                     url="https://city.dozor.tech/ua/iv-frankivsk/city"),
+
                                 InlineKeyboardButton(text="🚍 EasyWay", url="https://www.eway.in.ua/ua/cities/frankivsk")
+
                             ]
+
                         ])
+
                         await bot.send_message(
+
                             chat_id=int(user_id),
+
                             text=(
+
                                 "🟢 **Відбій повітряної тривоги!**\n"
+
                                 "⚠️ Протягом найближчої години транспорт може бути відхилений від графіка "
+
                                 "(згодом рух поступово стабілізується). Рекомендуємо звірятися з онлайн-картою:"
+
                             ),
+
                             reply_markup=live_kb,
+
                             parse_mode="Markdown",
+
                         )
+
                     except Exception as e:
+
                         logging.error(f"Не вдалося надіслати сповіщення про відбій {user_id}: {e}")
+
                 elif prev_state == "yellow":
+
                     try:
+
                         await bot.send_message(
+
                             chat_id=int(user_id),
+
                             text="🟢 **Відбій жовтого рівня небезпеки!** Транспорт продовжує курсувати у звичному режимі.",
+
                             parse_mode="Markdown",
+
                         )
+
                     except Exception as e:
+
                         logging.error(f"Не вдалося надіслати сповіщення про відбій жовтого рівня {user_id}: {e}")
+
                 else:
+
                     try:
+
                         await bot.send_message(
+
                             chat_id=int(user_id),
-                            text="🟢 **Тренувальний режим тривоги завершено.** Сповіщення про зупинки працюють у звичайному режимі.",
+
+                            text="🟢 **Відбій повітряної тривоги!** Сповіщення про зупинки працюють у звичайному режимі.",
+
                             parse_mode="Markdown",
+
                         )
+
                     except Exception as e:
-                        logging.error(f"Не вдалося надіслати сповіщення про завершення тренування {user_id}: {e}")
+
+                        logging.error(f"Не вдалося надіслати сповіщення про відбій {user_id}: {e}")
+
+        if alarm_level == "none" and was_real_alarm:
+            was_real_alarm = False
 
     if alarm_level == "red":
         return
