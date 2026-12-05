@@ -53,15 +53,15 @@ class FeedbackState(StatesGroup):
 MIN_REMIND = 1
 MAX_REMIND = 60
 
-# Словник для відстеження стану тривоги для користувачів
+# Словник для відстеження стану тривоги для користувачів: "none" | "yellow" | "red"
 user_alarm_status = {}
-# Час останнього реального відбою тривоги (для попередження про збитий графік протягом 1 години)
+# Час останнього реального відбою червоної тривоги (для попередження про збитий графік протягом 1 години)
 last_all_clear_time = None
-# Ручне перевизначення тривоги адміністратором: None = авто (API), True = примусова тривога
+# Ручне перевизначення тривоги адміністратором: None = авто (API), "red" = примусова червона, "yellow" = примусова жовта
 manual_alarm_override = None
-# Останній відомий стан тривоги за автоперевіркою/ручним режимом
-last_effective_alarm_state = False
-# Чи була поточна/остання тривога реальною (зафіксованою через API), а не тренувальною через /alarm_on
+# Останній відомий рівень тривоги ("none" | "yellow" | "red")
+last_effective_alarm_state = "none"
+# Чи була поточна/остання червона тривога реальною (зафіксованою через API), а не тренувальною через /alarm_on
 was_real_alarm = False
 
 
@@ -226,17 +226,34 @@ async def cmd_stats(message: types.Message):
 
 @dp.message(Command("alarm_on"))
 async def cmd_alarm_on(message: types.Message, state: FSMContext):
-    """Примусово вмикає тренувальний/ручний режим тривоги та паузу сповіщень (лише для адміна)."""
+    """Примусово вмикає тренувальний/ручний режим червоної тривоги та паузу сповіщень (лише для адміна)."""
     global manual_alarm_override, was_real_alarm
     if not ADMIN_ID or message.from_user.id != ADMIN_ID:
         return
     await state.clear()
-    manual_alarm_override = True
+    manual_alarm_override = "red"
     was_real_alarm = False
     await message.answer(
-        "🔴 **Увімкнено ручний режим тривоги (тренувальний).**\n"
+        "🔴 **Увімкнено ручний режим тривоги (червоний, тренувальний).**\n"
         "Бот сповістить користувачів про червоний рівень небезпеки та призупинить нагадування про вихід на зупинку.\n"
         "Після `/alarm_off` попередження про відхилення від графіка на 1 годину **не вмикатиметься**.",
+        parse_mode="Markdown",
+    )
+    await check_schedules()
+
+
+@dp.message(Command("alarm_yellow"))
+async def cmd_alarm_yellow(message: types.Message, state: FSMContext):
+    """Примусово вмикає тренувальний/ручний режим жовтого рівня небезпеки (лише для адміна)."""
+    global manual_alarm_override, was_real_alarm
+    if not ADMIN_ID or message.from_user.id != ADMIN_ID:
+        return
+    await state.clear()
+    manual_alarm_override = "yellow"
+    was_real_alarm = False
+    await message.answer(
+        "🟡 **Увімкнено ручний режим жовтого рівня небезпеки (тренувальний).**\n"
+        "Бот попередить користувачів, але нагадування про вихід на зупинку продовжать працювати у звичному режимі.",
         parse_mode="Markdown",
     )
     await check_schedules()
@@ -249,14 +266,14 @@ async def cmd_alarm_off(message: types.Message, state: FSMContext):
     if not ADMIN_ID or message.from_user.id != ADMIN_ID:
         return
     await state.clear()
-    had_manual_alarm = manual_alarm_override is True
+    had_manual_alarm = manual_alarm_override in ("red", "yellow")
     manual_alarm_override = None
 
     if was_real_alarm and not had_manual_alarm:
         last_all_clear_time = datetime.now(KYIV_TZ)
         was_real_alarm = False
         await message.answer(
-            "🟢 **Реальну тривогу завершено, відновлено автоперевірку API.**\n"
+            "🟢 **Реальну червону тривогу завершено, відновлено автоперевірку API.**\n"
             "Протягом 1 години у нагадуваннях буде попередження про можливе відхилення від графіка.",
             parse_mode="Markdown",
         )
@@ -278,23 +295,30 @@ async def cmd_alarm_status(message: types.Message, state: FSMContext):
         return
     await state.clear()
     now = datetime.now(KYIV_TZ)
-    api_alarm = check_ivano_frankivsk_alarm()
-    effective_alarm = get_effective_alarm_status()
+    api_level = check_ivano_frankivsk_alarm()
+    effective_level = get_effective_alarm_status()
     post_alarm_active = (
         last_all_clear_time is not None
         and (now - last_all_clear_time) < timedelta(hours=1)
     )
-    mode_label = (
-        "🔴 Ручний / тренувальний (/alarm_on)"
-        if manual_alarm_override is True
-        else "🤖 Автоматично через API / Карту"
-    )
+    level_labels = {
+        "red": "🔴 ЧЕРВОНИЙ РІВЕНЬ (тривога)",
+        "yellow": "🟡 ЖОВТИЙ РІВЕНЬ (підвищена небезпека)",
+        "none": "🟢 НЕМАЄ",
+    }
+    if manual_alarm_override == "red":
+        mode_label = "🔴 Ручний / тренувальний (/alarm_on)"
+    elif manual_alarm_override == "yellow":
+        mode_label = "🟡 Ручний жовтий (/alarm_yellow)"
+    else:
+        mode_label = "🤖 Автоматично через API / Карту"
+
     clear_str = last_all_clear_time.strftime("%H:%M") if last_all_clear_time else "—"
     await message.answer(
-        f"🚨 **Статус тривоги:** {'🔴 АКТИВНА' if effective_alarm else '🟢 НЕМАЄ'}\n"
+        f"🚨 **Статус тривоги:** {level_labels.get(effective_level, '🟢 НЕМАЄ')}\n"
         f"⚙️ **Режим:** {mode_label}\n"
-        f"🌐 **Дані карти / API:** {'тривога' if api_alarm else 'спокійно'}\n"
-        f"🕒 **Останній відбій (реальний):** {clear_str}\n"
+        f"🌐 **Дані карти / API:** {level_labels.get(api_level, '🟢 НЕМАЄ')}\n"
+        f"🕒 **Останній відбій (реальний червоний):** {clear_str}\n"
         f"⏳ **Попередження про відхилення (1 год після реального відбою):** {'так' if post_alarm_active else 'ні'}",
         parse_mode="Markdown",
     )
@@ -683,8 +707,8 @@ async def start_admin_reply_by_uid(callback: types.CallbackQuery, state: FSMCont
     )
 
 
-# Функція перевірки повітряної тривоги в Івано-Франківську (офіційний API з токеном + публічні фіди карти + канали тривог)
-def _check_alarm_sync() -> bool:
+# Функція перевірки рівня тривоги в Івано-Франківську ('red', 'yellow' або 'none')
+def _check_alarm_sync() -> str:
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         "Accept": "application/json, text/plain, */*",
@@ -700,21 +724,33 @@ def _check_alarm_sync() -> bool:
             )
             if resp.status_code == 200:
                 entries = resp.json().get("alerts") or []
+                found_yellow = False
                 for item in entries:
                     loc = str(item.get("location_title") or item.get("location_oblast") or "").lower()
                     oblast = str(item.get("location_oblast") or "").lower()
                     loc_type = str(item.get("location_type") or "").lower()
-                    if item.get("alert_type") == "air_raid" and (
+                    is_if = (
                         "івано-франк" in loc
                         or "івано-франк" in oblast
                         or "франківщ" in loc
                         or "ivano-frank" in loc
                         or (loc_type == "ukraine" and ("україн" in loc or loc == ""))
-                    ):
-                        logging.info(f"API alerts.in.ua: активна тривога ({loc or oblast})")
-                        return True
+                    )
+                    if not is_if:
+                        continue
+
+                    a_type = str(item.get("alert_type") or "").lower()
+                    if a_type == "air_raid":
+                        logging.info(f"API alerts.in.ua: червона тривога ({loc or oblast})")
+                        return "red"
+                    if a_type in ("yellow", "potential", "threat", "artillery_shelling", "urban_fights"):
+                        found_yellow = True
+
+                if found_yellow:
+                    logging.info("API alerts.in.ua: жовтий рівень для Івано-Франківська")
+                    return "yellow"
                 logging.info("API alerts.in.ua: активної тривоги для Івано-Франківська не знайдено")
-                return False
+                return "none"
             logging.warning(f"API alerts.in.ua повернув статус {resp.status_code}")
         except Exception as e:
             logging.error(f"Помилка API alerts.in.ua: {e}")
@@ -734,15 +770,28 @@ def _check_alarm_sync() -> bool:
                     if_state = states.get("Івано-Франківська область")
                     if isinstance(if_state, dict):
                         active = bool(if_state.get("alertnow"))
-                        logging.info(f"Карта тривог ({url}): Івано-Франківська область = {active}")
-                        return active
+                        a_type = str(if_state.get("type") or if_state.get("alert_type") or "").lower()
+                        color = str(if_state.get("color") or "").lower()
+                        if not active:
+                            return "none"
+                        if "yellow" in a_type or "yellow" in color or "potential" in a_type or a_type == "2":
+                            logging.info(f"Карта тривог ({url}): Івано-Франківська область = yellow")
+                            return "yellow"
+                        logging.info(f"Карта тривог ({url}): Івано-Франківська область = red")
+                        return "red"
                 if isinstance(states, list):
                     for st in states:
                         name = str(st.get("name") or "").lower()
                         if "івано-франк" in name:
                             active = bool(st.get("alert"))
-                            logging.info(f"Карта тривог ({url}): {name} = {active}")
-                            return active
+                            a_type = str(st.get("type") or st.get("alert_type") or "").lower()
+                            if not active:
+                                return "none"
+                            if "yellow" in a_type or "potential" in a_type:
+                                logging.info(f"Карта тривог ({url}): {name} = yellow")
+                                return "yellow"
+                            logging.info(f"Карта тривог ({url}): {name} = red")
+                            return "red"
         except Exception as e:
             logging.warning(f"Не вдалося отримати дані з {url}: {e}")
 
@@ -770,14 +819,17 @@ def _check_alarm_sync() -> bool:
                     if is_if_channel or has_if_name:
                         if "відбій" in msg or "🟢" in msg:
                             logging.info(f"Канал {ch_url}: знайдено відбій для Івано-Франківська")
-                            return False
+                            return "none"
+                        if "жовт" in msg or "🟡" in msg or "підвищен" in msg:
+                            logging.info(f"Канал {ch_url}: знайдено жовтий рівень для Івано-Франківська")
+                            return "yellow"
                         if "тривог" in msg or "🔴" in msg:
-                            logging.info(f"Канал {ch_url}: знайдено тривогу для Івано-Франківська")
-                            return True
+                            logging.info(f"Канал {ch_url}: знайдено червону тривогу для Івано-Франківська")
+                            return "red"
 
                 for msg in reversed(messages[-5:]):
                     if "відбій" in msg and ("всіх областях" in msg or "україн" in msg or "захід" in msg):
-                        return False
+                        return "none"
                     if ("тривог" in msg or "🔴" in msg) and (
                         "всіх областях" in msg
                         or "по всій україні" in msg
@@ -786,23 +838,23 @@ def _check_alarm_sync() -> bool:
                         or "захід" in msg
                     ):
                         logging.info(f"Канал {ch_url}: зафіксовано регіональну/масштабну тривогу")
-                        return True
+                        return "red"
         except Exception as e:
             logging.error(f"Помилка перевірки каналу {ch_url}: {e}")
 
     logging.info("Перевірка тривоги: активної тривоги не знайдено")
-    return False
+    return "none"
 
 
-def check_ivano_frankivsk_alarm() -> bool:
-    """Синхронна обгортка перевірки тривоги."""
+def check_ivano_frankivsk_alarm() -> str:
+    """Синхронна обгортка перевірки рівня тривоги ('red', 'yellow', 'none')."""
     return _check_alarm_sync()
 
 
-def get_effective_alarm_status():
-    """Повертає актуальний стан тривоги з урахуванням ручного перемикача адміністратора."""
-    if manual_alarm_override is True:
-        return True
+def get_effective_alarm_status() -> str:
+    """Повертає актуальний рівень тривоги з урахуванням ручного перемикача адміністратора."""
+    if manual_alarm_override in ("red", "yellow"):
+        return manual_alarm_override
     return check_ivano_frankivsk_alarm()
 
 
@@ -1599,38 +1651,41 @@ async def delete_sub(callback: types.CallbackQuery):
     await show_subscriptions(user_id, callback.message, edit=True, selected_route_key=return_route_key)
 
 
-# --- Фонова перевірка розкладу щохвилини (з урахуванням тривоги та відбою) ---
+# --- Фонова перевірка розкладу щохвилини (з урахуванням червоного/жовтого рівнів та відбою) ---
 async def check_schedules():
     global last_all_clear_time, last_effective_alarm_state, was_real_alarm
     now = datetime.now(KYIV_TZ)
     can_notify_alarm = is_alarm_notification_allowed(now)
 
-    if manual_alarm_override is True:
-        api_alarm = False
-        is_alarm = True
+    if manual_alarm_override in ("red", "yellow"):
+        alarm_level = manual_alarm_override
     else:
-        api_alarm = await asyncio.to_thread(_check_alarm_sync)
-        if api_alarm:
+        alarm_level = await asyncio.to_thread(_check_alarm_sync)
+        if alarm_level == "red":
             was_real_alarm = True
-        is_alarm = api_alarm
 
-    last_effective_alarm_state = is_alarm
+    last_effective_alarm_state = alarm_level
+
+    alarm_kb = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="🚨 Мапа тривог", url="https://map.ukrainealarm.com/"),
+            InlineKeyboardButton(text="🚨 Alerts.in.ua", url="https://alerts.in.ua/")
+        ]
+    ])
 
     for user_id in list(subscriptions.keys()):
-        current_alarm_state = user_alarm_status.get(user_id, False)
+        prev_state = user_alarm_status.get(user_id, "none")
+        if prev_state is True:
+            prev_state = "red"
+        elif prev_state is False:
+            prev_state = "none"
 
-        if is_alarm:
-            if manual_alarm_override is not True:
+        if alarm_level == "red":
+            if manual_alarm_override != "red":
                 was_real_alarm = True
-            if not current_alarm_state and can_notify_alarm:
-                user_alarm_status[user_id] = True
+            if prev_state != "red" and can_notify_alarm:
+                user_alarm_status[user_id] = "red"
                 try:
-                    alarm_kb = InlineKeyboardMarkup(inline_keyboard=[
-                        [
-                            InlineKeyboardButton(text="🚨 Мапа тривог", url="https://map.ukrainealarm.com/"),
-                            InlineKeyboardButton(text="🚨 Alerts.in.ua", url="https://alerts.in.ua/")
-                        ]
-                    ])
                     await bot.send_message(
                         chat_id=int(user_id),
                         text=(
@@ -1641,12 +1696,30 @@ async def check_schedules():
                         parse_mode="Markdown",
                     )
                 except Exception as e:
-                    logging.error(f"Не вдалося надіслати сповіщення про тривогу {user_id}: {e}")
+                    logging.error(f"Не вдалося надіслати сповіщення про червону тривогу {user_id}: {e}")
             continue
-        else:
-            if current_alarm_state and can_notify_alarm:
-                user_alarm_status[user_id] = False
-                if was_real_alarm:
+
+        elif alarm_level == "yellow":
+            if prev_state != "yellow" and can_notify_alarm:
+                user_alarm_status[user_id] = "yellow"
+                try:
+                    await bot.send_message(
+                        chat_id=int(user_id),
+                        text=(
+                            "🟡 **Увага! Жовтий рівень небезпеки!**\n"
+                            "Пройдіть в укриття, але транспорт курсує у звичному режимі, коли жовтий рівень."
+                        ),
+                        reply_markup=alarm_kb,
+                        parse_mode="Markdown",
+                    )
+                except Exception as e:
+                    logging.error(f"Не вдалося надіслати сповіщення про жовтий рівень {user_id}: {e}")
+            # При жовтому рівні не робимо continue — нагадування про транспорт працюють у звичному режимі!
+
+        else:  # alarm_level == "none"
+            if prev_state != "none" and can_notify_alarm:
+                user_alarm_status[user_id] = "none"
+                if prev_state == "red" and was_real_alarm:
                     last_all_clear_time = now
                     was_real_alarm = False
                     try:
@@ -1668,6 +1741,15 @@ async def check_schedules():
                         )
                     except Exception as e:
                         logging.error(f"Не вдалося надіслати сповіщення про відбій {user_id}: {e}")
+                elif prev_state == "yellow":
+                    try:
+                        await bot.send_message(
+                            chat_id=int(user_id),
+                            text="🟢 **Відбій жовтого рівня небезпеки!** Транспорт продовжує курсувати у звичному режимі.",
+                            parse_mode="Markdown",
+                        )
+                    except Exception as e:
+                        logging.error(f"Не вдалося надіслати сповіщення про відбій жовтого рівня {user_id}: {e}")
                 else:
                     try:
                         await bot.send_message(
@@ -1678,7 +1760,7 @@ async def check_schedules():
                     except Exception as e:
                         logging.error(f"Не вдалося надіслати сповіщення про завершення тренування {user_id}: {e}")
 
-    if is_alarm:
+    if alarm_level == "red":
         return
 
     is_post_alarm = (
