@@ -1,5 +1,7 @@
+from io import BytesIO
 import re
 from bs4 import BeautifulSoup
+from PIL import Image
 import web
 import storage
 import asyncio
@@ -707,6 +709,48 @@ async def start_admin_reply_by_uid(callback: types.CallbackQuery, state: FSMCont
     )
 
 
+def _detect_level_from_image_url(img_url: str, headers: dict, crop_west: bool = False) -> str | None:
+    """Аналізує зображення з поста: повертає 'red', 'yellow' або None."""
+    try:
+        resp = requests.get(img_url, headers=headers, timeout=8)
+        if resp.status_code != 200 or not resp.content:
+            return None
+
+        img = Image.open(BytesIO(resp.content)).convert("RGB")
+        if crop_west:
+            w, h = img.size
+            img = img.crop((0, int(h * 0.2), int(w * 0.45), int(h * 0.85)))
+
+        img = img.resize((120, 120))
+        pixels = list(img.getdata())
+        total = len(pixels)
+        if total == 0:
+            return None
+
+        red_count = 0
+        yellow_count = 0
+
+        for r, g, b in pixels:
+            if r >= 165 and 115 <= g <= 215 and b <= 85:
+                yellow_count += 1
+            elif r >= 95 and (r - g) >= 45 and (r - b) >= 45 and g <= 105 and b <= 105:
+                red_count += 1
+
+        red_ratio = red_count / total
+        yellow_ratio = yellow_count / total
+
+        if yellow_ratio >= 0.03 and yellow_ratio > red_ratio:
+            return "yellow"
+        if red_ratio >= 0.03 and red_ratio >= yellow_ratio:
+            return "red"
+        if yellow_ratio >= 0.03:
+            return "yellow"
+        return None
+    except Exception as e:
+        logging.warning(f"Не вдалося проаналізувати зображення {img_url}: {e}")
+        return None
+
+
 # Функція перевірки рівня тривоги в Івано-Франківську ('red', 'yellow' або 'none')
 def _check_alarm_sync() -> str:
     headers = {
@@ -795,7 +839,7 @@ def _check_alarm_sync() -> str:
         except Exception as e:
             logging.warning(f"Не вдалося отримати дані з {url}: {e}")
 
-    # 3. Резерв: перевірка офіційного обласного та загального каналів тривог у Telegram
+    # 3. Резерв: перевірка текстів і зображень у Telegram-каналах тривог
     channels = [
         "https://t.me/s/air_alert_if",
         "https://t.me/s/air_alert_ua",
@@ -805,12 +849,24 @@ def _check_alarm_sync() -> str:
             resp = requests.get(ch_url, headers=headers, timeout=10)
             if resp.status_code == 200:
                 soup = BeautifulSoup(resp.text, "html.parser")
-                messages = [
-                    div.get_text(" ", strip=True).lower()
-                    for div in soup.select("div.tgme_widget_message_text")
-                ]
                 is_if_channel = "air_alert_if" in ch_url
-                for msg in reversed(messages):
+                msg_divs = soup.select("div.tgme_widget_message")
+
+                for msg_div in reversed(msg_divs[-10:]):
+                    text_div = msg_div.select_one("div.tgme_widget_message_text")
+                    msg = text_div.get_text(" ", strip=True).lower() if text_div else ""
+
+                    img_level = None
+                    photo_wrap = msg_div.select_one("a.tgme_widget_message_photo_wrap")
+                    if photo_wrap and photo_wrap.get("style"):
+                        m_bg = re.search(r"url\(['\"]?(https?://[^'\")]+)['\"]?\)", photo_wrap["style"])
+                        if m_bg:
+                            img_level = _detect_level_from_image_url(
+                                m_bg.group(1),
+                                headers=headers,
+                                crop_west=not is_if_channel,
+                            )
+
                     has_if_name = (
                         "івано-франківськ" in msg
                         or "івано-франківська" in msg
@@ -820,22 +876,37 @@ def _check_alarm_sync() -> str:
                         if "відбій" in msg or "🟢" in msg:
                             logging.info(f"Канал {ch_url}: знайдено відбій для Івано-Франківська")
                             return "none"
-                        if "жовт" in msg or "🟡" in msg or "підвищен" in msg:
+                        if img_level == "yellow" or "жовт" in msg or "🟡" in msg or "підвищен" in msg:
                             logging.info(f"Канал {ch_url}: знайдено жовтий рівень для Івано-Франківська")
                             return "yellow"
-                        if "тривог" in msg or "🔴" in msg:
+                        if img_level == "red" or "тривог" in msg or "🔴" in msg:
                             logging.info(f"Канал {ch_url}: знайдено червону тривогу для Івано-Франківська")
                             return "red"
 
-                for msg in reversed(messages[-5:]):
-                    if "відбій" in msg and ("всіх областях" in msg or "україн" in msg or "захід" in msg):
+                for msg_div in reversed(msg_divs[-5:]):
+                    text_div = msg_div.select_one("div.tgme_widget_message_text")
+                    msg = text_div.get_text(" ", strip=True).lower() if text_div else ""
+
+                    img_level = None
+                    photo_wrap = msg_div.select_one("a.tgme_widget_message_photo_wrap")
+                    if photo_wrap and photo_wrap.get("style"):
+                        m_bg = re.search(r"url\(['\"]?(https?://[^'\")]+)['\"]?\)", photo_wrap["style"])
+                        if m_bg:
+                            img_level = _detect_level_from_image_url(
+                                m_bg.group(1),
+                                headers=headers,
+                                crop_west=not is_if_channel,
+                            )
+
+                    if "відбій" in msg and ("всіх областях" in msg or "україн" in msg):
                         return "none"
-                    if ("тривог" in msg or "🔴" in msg) and (
-                        "всіх областях" in msg
-                        or "по всій україні" in msg
-                        or "масштабна" in msg
-                        or "західн" in msg
-                        or "захід" in msg
+                    if img_level == "yellow" or "жовт" in msg or "🟡" in msg or "підвищен" in msg:
+                        if is_if_channel or "франків" in msg or "захід" in msg or img_level == "yellow":
+                            logging.info(f"Канал {ch_url}: зафіксовано жовтий рівень")
+                            return "yellow"
+                    if img_level == "red" or (
+                        ("тривог" in msg or "🔴" in msg)
+                        and ("всіх областях" in msg or "по всій україні" in msg or "масштабна" in msg)
                     ):
                         logging.info(f"Канал {ch_url}: зафіксовано регіональну/масштабну тривогу")
                         return "red"
@@ -1716,91 +1787,49 @@ async def check_schedules():
                     logging.error(f"Не вдалося надіслати сповіщення про жовтий рівень {user_id}: {e}")
             # При жовтому рівні не робимо continue — нагадування про транспорт працюють у звичному режимі!
 
-
         else:  # alarm_level == "none"
-
             if prev_state != "none" and can_notify_alarm:
-
                 user_alarm_status[user_id] = "none"
-
                 if prev_state == "red":
-
                     if was_real_alarm:
                         last_all_clear_time = now
-
                     try:
-
                         live_kb = InlineKeyboardMarkup(inline_keyboard=[
-
                             [
-
                                 InlineKeyboardButton(text="🗺 DozoR (Наживо)",
                                                      url="https://city.dozor.tech/ua/iv-frankivsk/city"),
-
                                 InlineKeyboardButton(text="🚍 EasyWay", url="https://www.eway.in.ua/ua/cities/frankivsk")
-
                             ]
-
                         ])
-
                         await bot.send_message(
-
                             chat_id=int(user_id),
-
                             text=(
-
                                 "🟢 **Відбій повітряної тривоги!**\n"
-
                                 "⚠️ Протягом найближчої години транспорт може бути відхилений від графіка "
-
                                 "(згодом рух поступово стабілізується). Рекомендуємо звірятися з онлайн-картою:"
-
                             ),
-
                             reply_markup=live_kb,
-
                             parse_mode="Markdown",
-
                         )
-
                     except Exception as e:
-
                         logging.error(f"Не вдалося надіслати сповіщення про відбій {user_id}: {e}")
-
                 elif prev_state == "yellow":
-
                     try:
-
                         await bot.send_message(
-
                             chat_id=int(user_id),
-
                             text="🟢 **Відбій жовтого рівня небезпеки!** Транспорт продовжує курсувати у звичному режимі.",
-
                             parse_mode="Markdown",
-
                         )
-
                     except Exception as e:
-
                         logging.error(f"Не вдалося надіслати сповіщення про відбій жовтого рівня {user_id}: {e}")
-
                 else:
-
                     try:
-
                         await bot.send_message(
-
                             chat_id=int(user_id),
-
                             text="🟢 **Відбій повітряної тривоги!** Сповіщення про зупинки працюють у звичайному режимі.",
-
                             parse_mode="Markdown",
-
                         )
-
                     except Exception as e:
-
                         logging.error(f"Не вдалося надіслати сповіщення про відбій {user_id}: {e}")
 
         if alarm_level == "none" and was_real_alarm:
