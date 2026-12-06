@@ -930,8 +930,8 @@ def get_effective_alarm_status() -> str:
 
 
 def is_alarm_notification_allowed(now: datetime) -> bool:
-    """Дозволяє надсилати сповіщення про тривогу та відбій лише у денний робочий час (05:00–23:00)."""
-    return 5 <= now.hour < 23
+    """Дозволяє надсилати сповіщення про тривогу та відбій лише у денний робочий час (06:00–23:00)."""
+    return 6 <= now.hour < 23
 
 
 # --- Моніторинг змін руху з каналу @eway_frankivsk ---
