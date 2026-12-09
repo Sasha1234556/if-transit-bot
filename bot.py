@@ -757,6 +757,7 @@ def _check_alarm_sync() -> str:
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         "Accept": "application/json, text/plain, */*",
     }
+    yellow_keywords = ("жовт", "🟡", "підвищен", "бпла", "шахед", "дрон")
 
     # 1. Офіційний API alerts.in.ua (якщо токен додано в Render)
     if ALERTS_TOKEN:
@@ -800,6 +801,7 @@ def _check_alarm_sync() -> str:
             logging.error(f"Помилка API alerts.in.ua: {e}")
 
     # 2. Публічні дані карти тривог (без токена — читає стан області, який малюється на карті)
+    map_has_alert = False
     map_feeds = [
         "https://ubilling.net.ua/aerialalerts/",
         "https://alerts.com.ua/api/states",
@@ -816,26 +818,22 @@ def _check_alarm_sync() -> str:
                         active = bool(if_state.get("alertnow"))
                         a_type = str(if_state.get("type") or if_state.get("alert_type") or "").lower()
                         color = str(if_state.get("color") or "").lower()
-                        if not active:
-                            return "none"
-                        if "yellow" in a_type or "yellow" in color or "potential" in a_type or a_type == "2":
-                            logging.info(f"Карта тривог ({url}): Івано-Франківська область = yellow")
-                            return "yellow"
-                        logging.info(f"Карта тривог ({url}): Івано-Франківська область = red")
-                        return "red"
+                        if active:
+                            if "yellow" in a_type or "yellow" in color or "potential" in a_type or a_type == "2":
+                                logging.info(f"Карта тривог ({url}): Івано-Франківська область = yellow")
+                                return "yellow"
+                            map_has_alert = True
                 if isinstance(states, list):
                     for st in states:
                         name = str(st.get("name") or "").lower()
                         if "івано-франк" in name:
                             active = bool(st.get("alert"))
                             a_type = str(st.get("type") or st.get("alert_type") or "").lower()
-                            if not active:
-                                return "none"
-                            if "yellow" in a_type or "potential" in a_type:
-                                logging.info(f"Карта тривог ({url}): {name} = yellow")
-                                return "yellow"
-                            logging.info(f"Карта тривог ({url}): {name} = red")
-                            return "red"
+                            if active:
+                                if "yellow" in a_type or "potential" in a_type:
+                                    logging.info(f"Карта тривог ({url}): {name} = yellow")
+                                    return "yellow"
+                                map_has_alert = True
         except Exception as e:
             logging.warning(f"Не вдалося отримати дані з {url}: {e}")
 
@@ -876,7 +874,8 @@ def _check_alarm_sync() -> str:
                         if "відбій" in msg or "🟢" in msg:
                             logging.info(f"Канал {ch_url}: знайдено відбій для Івано-Франківська")
                             return "none"
-                        if img_level == "yellow" or "жовт" in msg or "🟡" in msg or "підвищен" in msg:
+                        has_yellow_kw = any(kw in msg for kw in yellow_keywords)
+                        if img_level == "yellow" or has_yellow_kw:
                             logging.info(f"Канал {ch_url}: знайдено жовтий рівень для Івано-Франківська")
                             return "yellow"
                         if img_level == "red" or "тривог" in msg or "🔴" in msg:
@@ -900,7 +899,8 @@ def _check_alarm_sync() -> str:
 
                     if "відбій" in msg and ("всіх областях" in msg or "україн" in msg):
                         return "none"
-                    if img_level == "yellow" or "жовт" in msg or "🟡" in msg or "підвищен" in msg:
+                    has_yellow_kw = any(kw in msg for kw in yellow_keywords)
+                    if img_level == "yellow" or has_yellow_kw:
                         if is_if_channel or "франків" in msg or "захід" in msg or img_level == "yellow":
                             logging.info(f"Канал {ch_url}: зафіксовано жовтий рівень")
                             return "yellow"
@@ -912,6 +912,10 @@ def _check_alarm_sync() -> str:
                         return "red"
         except Exception as e:
             logging.error(f"Помилка перевірки каналу {ch_url}: {e}")
+
+    if map_has_alert:
+        logging.info("Карта тривог показала активну тривогу без ознак жовтого рівня — повертаємо red")
+        return "red"
 
     logging.info("Перевірка тривоги: активної тривоги не знайдено")
     return "none"
