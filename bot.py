@@ -955,7 +955,7 @@ def _check_alarm_sync() -> str:
 
     # 3. Резерв: перевірка текстів і зображень у Telegram-каналах тривог
     channels = [
-        "https://t.me/s/blacklist2477",
+        "https://t.me/s/sirena_if",
         "https://t.me/s/air_alert_if",
         "https://t.me/s/air_alert_ua",
     ]
@@ -1005,8 +1005,8 @@ def _check_alarm_sync() -> str:
             resp = requests.get(ch_url, headers=headers, timeout=10)
             if resp.status_code == 200:
                 soup = BeautifulSoup(resp.text, "html.parser")
-                is_if_channel = ("air_alert_if" in ch_url) or ("blacklist2477" in ch_url)
-                is_news_channel = "blacklist2477" in ch_url
+                is_if_channel = ("sirena_if" in ch_url) or ("air_alert_if" in ch_url)
+                is_news_channel = False
                 msg_divs = soup.select("div.tgme_widget_message")
 
                 for msg_div in reversed(msg_divs[-10:]):
