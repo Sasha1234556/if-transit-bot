@@ -51,6 +51,9 @@ class FeedbackState(StatesGroup):
     waiting_feedback = State()
     waiting_reply = State()
 
+class BroadcastState(StatesGroup):
+    waiting_text = State()
+    confirm_send = State()
 
 MIN_REMIND = 1
 MAX_REMIND = 60
@@ -335,6 +338,115 @@ async def cmd_eway_check(message: types.Message):
     res = await check_eway_channel(force_latest=True)
     await message.answer(res)
 
+async def _broadcast_to_users(text: str) -> tuple[int, int]:
+    """Розсилає повідомлення всім активним користувачам. Повертає (успішно, помилок)."""
+    all_ids = set(users_data.keys()) | set(subscriptions.keys())
+    sent = 0
+    failed = 0
+    for uid in all_ids:
+        if users_data.get(uid, {}).get("active") is False:
+            continue
+        try:
+            await bot.send_message(chat_id=int(uid), text=text)
+            sent += 1
+            await asyncio.sleep(0.05)
+        except Exception as e:
+            failed += 1
+            logging.warning(f"Не вдалося надіслати розсилку {uid}: {e}")
+    return sent, failed
+
+
+@dp.message(Command("news"))
+async def cmd_news(message: types.Message, state: FSMContext):
+    """Адмін-розсилка всім користувачам: /news або /news Текст повідомлення."""
+    if not ADMIN_ID or message.from_user.id != ADMIN_ID:
+        return
+    await state.clear()
+
+    parts = message.text.split(maxsplit=1)
+    if len(parts) > 1 and parts[1].strip():
+        broadcast_text = parts[1].strip()
+        await state.set_state(BroadcastState.confirm_send)
+        await state.update_data(broadcast_text=broadcast_text)
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✅ Надіслати всім", callback_data="news:send"),
+                InlineKeyboardButton(text="❌ Скасувати", callback_data="news:cancel"),
+            ]
+        ])
+        await message.answer(
+            f"📢 Попередній перегляд розсилки:\n\n{broadcast_text}\n\nНадіслати всім користувачам?",
+            reply_markup=kb,
+        )
+        return
+
+    await state.set_state(BroadcastState.waiting_text)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="❌ Скасувати", callback_data="news:cancel")]
+    ])
+    await message.answer(
+        "📢 Введіть текст повідомлення, яке потрібно надіслати всім користувачам бота:",
+        reply_markup=kb,
+    )
+
+
+@dp.message(BroadcastState.waiting_text, F.text & ~F.text.startswith("/"))
+async def receive_news_text(message: types.Message, state: FSMContext):
+    if message.text in MENU_BUTTONS:
+        await state.clear()
+        raise SkipHandler
+
+    if not ADMIN_ID or message.from_user.id != ADMIN_ID:
+        await state.clear()
+        return
+
+    broadcast_text = message.text.strip()
+    await state.set_state(BroadcastState.confirm_send)
+    await state.update_data(broadcast_text=broadcast_text)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="✅ Надіслати всім", callback_data="news:send"),
+            InlineKeyboardButton(text="❌ Скасувати", callback_data="news:cancel"),
+        ]
+    ])
+    await message.answer(
+        f"📢 Попередній перегляд розсилки:\n\n{broadcast_text}\n\nНадіслати всім користувачам?",
+        reply_markup=kb,
+    )
+
+
+@dp.callback_query(F.data == "news:send")
+async def confirm_news_send(callback: types.CallbackQuery, state: FSMContext):
+    if not ADMIN_ID or callback.from_user.id != ADMIN_ID:
+        await callback.answer("Недостатньо прав", show_alert=True)
+        return
+
+    data = await state.get_data()
+    broadcast_text = data.get("broadcast_text")
+    await state.clear()
+
+    if not broadcast_text:
+        await callback.answer("Текст розсилки не знайдено", show_alert=True)
+        return
+
+    await callback.answer("Розсилаю...")
+    await callback.message.edit_text("⏳ Надсилаю повідомлення користувачам...")
+    sent, failed = await _broadcast_to_users(broadcast_text)
+    await callback.message.edit_text(
+        f"✅ Розсилку завершено!\n"
+        f"📨 Доставлено: {sent}\n"
+        f"⚠️ Не доставлено (заблокували бота): {failed}"
+    )
+
+
+@dp.callback_query(F.data == "news:cancel")
+async def cancel_news_send(callback: types.CallbackQuery, state: FSMContext):
+    await state.clear()
+    await callback.answer("Скасовано")
+    try:
+        await callback.message.edit_text("❌ Розсилку скасовано.")
+    except TelegramBadRequest:
+        pass
 
 # Клавіатура з посиланнями на живі карти Івано-Франківська та мапу тривог
 map_keyboard = InlineKeyboardMarkup(inline_keyboard=[
