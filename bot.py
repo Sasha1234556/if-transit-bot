@@ -837,102 +837,161 @@ def _check_alarm_sync() -> str:
         except Exception as e:
             logging.warning(f"Не вдалося отримати дані з {url}: {e}")
 
-        # 3. Резерв: перевірка текстів і зображень у Telegram-каналах тривог
-        channels = [
-            "https://t.me/s/blacklist2477",
-            "https://t.me/s/air_alert_if",
-            "https://t.me/s/air_alert_ua",
-        ]
-        yellow_keywords = ("жовт", "🟡", "підвищен", "бпла", "шахед", "дрон")
-        if_keywords = (
-            "івано-франківськ",
-            "івано-франківська",
-            "івано-франківський",
-            "франківщин",
-            "франківськ",
-        )
+            # 3. Резерв: перевірка текстів і зображень у Telegram-каналах тривог
+            channels = [
+                "https://t.me/s/blacklist2477",
+                "https://t.me/s/air_alert_if",
+                "https://t.me/s/air_alert_ua",
+            ]
+            yellow_keywords = ("жовт", "🟡", "підвищен", "бпла", "шахед", "дрон")
+            if_keywords = (
+                "івано-франківськ",
+                "івано-франківська",
+                "івано-франківський",
+                "франківщин",
+                "франківськ",
+            )
+            power_schedule_keywords = (
+                "графік",
+                "черга",
+                "черги",
+                "світл",
+                "відключ",
+                "електроенерг",
+                "обленерго",
+                "год",
+                "хв",
+            )
+            alarm_context_keywords = (
+                "повітряна тривога",
+                "тривог",
+                "відбій",
+                "ракетн",
+                "загроз",
+                "бпла",
+                "шахед",
+                "дрон",
+                "жовтий рівень",
+                "червоний рівень",
+            )
 
-        for ch_url in channels:
-            try:
-                resp = requests.get(ch_url, headers=headers, timeout=10)
-                if resp.status_code == 200:
-                    soup = BeautifulSoup(resp.text, "html.parser")
-                    is_if_channel = ("air_alert_if" in ch_url) or ("blacklist2477" in ch_url)
-                    msg_divs = soup.select("div.tgme_widget_message")
+            def _is_power_schedule_msg(text_low: str) -> bool:
+                has_alarm_word = any(
+                    w in text_low for w in ("повітряна тривога", "тривог", "відбій", "бпла", "шахед", "дрон"))
+                if has_alarm_word:
+                    return False
+                power_hits = sum(1 for kw in power_schedule_keywords if kw in text_low)
+                return power_hits >= 2 or ("черг" in text_low and "світл" in text_low) or (
+                            "графік" in text_low and "світл" in text_low)
 
-                    for msg_div in reversed(msg_divs[-10:]):
-                        text_div = msg_div.select_one("div.tgme_widget_message_text")
-                        msg = text_div.get_text(" ", strip=True).lower() if text_div else ""
+            for ch_url in channels:
+                try:
+                    resp = requests.get(ch_url, headers=headers, timeout=10)
+                    if resp.status_code == 200:
+                        soup = BeautifulSoup(resp.text, "html.parser")
+                        is_if_channel = ("air_alert_if" in ch_url) or ("blacklist2477" in ch_url)
+                        is_news_channel = "blacklist2477" in ch_url
+                        msg_divs = soup.select("div.tgme_widget_message")
 
-                        img_level = None
-                        photo_wrap = msg_div.select_one("a.tgme_widget_message_photo_wrap")
-                        if photo_wrap and photo_wrap.get("style"):
-                            m_bg = re.search(r"url\(['\"]?(https?://[^'\")]+)['\"]?\)", photo_wrap["style"])
-                            if m_bg:
-                                img_level = _detect_level_from_image_url(
-                                    m_bg.group(1),
-                                    headers=headers,
-                                    crop_west=not is_if_channel,
+                        for msg_div in reversed(msg_divs[-10:]):
+                            text_div = msg_div.select_one("div.tgme_widget_message_text")
+                            msg = text_div.get_text(" ", strip=True).lower() if text_div else ""
+
+                            if _is_power_schedule_msg(msg):
+                                continue
+
+                            img_level = None
+                            photo_wrap = msg_div.select_one("a.tgme_widget_message_photo_wrap")
+                            if photo_wrap and photo_wrap.get("style"):
+                                m_bg = re.search(r"url\(['\"]?(https?://[^'\")]+)['\"]?\)", photo_wrap["style"])
+                                if m_bg:
+                                    img_level = _detect_level_from_image_url(
+                                        m_bg.group(1),
+                                        headers=headers,
+                                        crop_west=not is_if_channel,
+                                    )
+
+                            has_alarm_cue = any(k in msg for k in alarm_context_keywords) or (
+                                        img_level in ("red", "yellow"))
+                            if is_news_channel and not has_alarm_cue:
+                                continue
+
+                            has_if_name = any(k in msg for k in if_keywords)
+                            if is_if_channel or has_if_name:
+                                if "відбій" in msg or "🟢" in msg:
+                                    logging.info(f"Канал {ch_url}: знайдено відбій для Івано-Франківська")
+                                    return "none"
+
+                                has_yellow_kw = any(kw in msg for kw in yellow_keywords)
+                                is_explicit_red = (
+                                        ("червон" in msg and "тривог" in msg)
+                                        or ("🔴" in msg and any(
+                                    w in msg for w in ("тривог", "небезпек", "ракет", "област", "франків")))
                                 )
 
-                        has_if_name = any(k in msg for k in if_keywords)
-                        if is_if_channel or has_if_name:
-                            if "відбій" in msg or "🟢" in msg:
-                                logging.info(f"Канал {ch_url}: знайдено відбій для Івано-Франківська")
+                                if not is_explicit_red and (img_level == "yellow" or has_yellow_kw):
+                                    logging.info(
+                                        f"Канал {ch_url}: знайдено жовтий рівень / загрозу БпЛА для Франківщини")
+                                    return "yellow"
+
+                                if img_level == "red" or is_explicit_red or ("повітряна тривога" in msg) or (
+                                        "тривог" in msg and has_if_name):
+                                    logging.info(f"Канал {ch_url}: знайдено червону тривогу для Івано-Франківська")
+                                    return "red"
+
+                        for msg_div in reversed(msg_divs[-5:]):
+                            text_div = msg_div.select_one("div.tgme_widget_message_text")
+                            msg = text_div.get_text(" ", strip=True).lower() if text_div else ""
+
+                            if _is_power_schedule_msg(msg):
+                                continue
+
+                            img_level = None
+                            photo_wrap = msg_div.select_one("a.tgme_widget_message_photo_wrap")
+                            if photo_wrap and photo_wrap.get("style"):
+                                m_bg = re.search(r"url\(['\"]?(https?://[^'\")]+)['\"]?\)", photo_wrap["style"])
+                                if m_bg:
+                                    img_level = _detect_level_from_image_url(
+                                        m_bg.group(1),
+                                        headers=headers,
+                                        crop_west=not is_if_channel,
+                                    )
+
+                            has_alarm_cue = any(k in msg for k in alarm_context_keywords) or (
+                                        img_level in ("red", "yellow"))
+                            if is_news_channel and not has_alarm_cue:
+                                continue
+
+                            if "відбій" in msg and ("всіх областях" in msg or "україн" in msg):
                                 return "none"
 
                             has_yellow_kw = any(kw in msg for kw in yellow_keywords)
-                            is_explicit_red = ("червон" in msg) or ("🔴" in msg)
+                            is_explicit_red = (
+                                    ("червон" in msg and "тривог" in msg)
+                                    or ("🔴" in msg and any(
+                                w in msg for w in ("тривог", "небезпек", "ракет", "област", "франків")))
+                            )
 
                             if not is_explicit_red and (img_level == "yellow" or has_yellow_kw):
-                                logging.info(f"Канал {ch_url}: знайдено жовтий рівень / загрозу БпЛА для Франківщини")
-                                return "yellow"
+                                if is_if_channel or "франків" in msg or "захід" in msg or img_level == "yellow":
+                                    logging.info(f"Канал {ch_url}: зафіксовано жовтий рівень")
+                                    return "yellow"
 
-                            if img_level == "red" or is_explicit_red or "тривог" in msg:
-                                logging.info(f"Канал {ch_url}: знайдено червону тривогу для Івано-Франківська")
+                            if img_level == "red" or is_explicit_red or (
+                                    ("тривог" in msg or "🔴" in msg)
+                                    and ("всіх областях" in msg or "по всій україні" in msg or "масштабна" in msg)
+                            ):
+                                logging.info(f"Канал {ch_url}: зафіксовано регіональну/масштабну тривогу")
                                 return "red"
+                except Exception as e:
+                    logging.error(f"Помилка перевірки каналу {ch_url}: {e}")
 
-                    for msg_div in reversed(msg_divs[-5:]):
-                        text_div = msg_div.select_one("div.tgme_widget_message_text")
-                        msg = text_div.get_text(" ", strip=True).lower() if text_div else ""
+            if map_has_alert:
+                logging.info("Карта тривог показала активну тривогу без ознак жовтого рівня — повертаємо red")
+                return "red"
 
-                        img_level = None
-                        photo_wrap = msg_div.select_one("a.tgme_widget_message_photo_wrap")
-                        if photo_wrap and photo_wrap.get("style"):
-                            m_bg = re.search(r"url\(['\"]?(https?://[^'\")]+)['\"]?\)", photo_wrap["style"])
-                            if m_bg:
-                                img_level = _detect_level_from_image_url(
-                                    m_bg.group(1),
-                                    headers=headers,
-                                    crop_west=not is_if_channel,
-                                )
-
-                        if "відбій" in msg and ("всіх областях" in msg or "україн" in msg):
-                            return "none"
-
-                        has_yellow_kw = any(kw in msg for kw in yellow_keywords)
-                        is_explicit_red = ("червон" in msg) or ("🔴" in msg)
-
-                        if not is_explicit_red and (img_level == "yellow" or has_yellow_kw):
-                            if is_if_channel or "франків" in msg or "захід" in msg or img_level == "yellow":
-                                logging.info(f"Канал {ch_url}: зафіксовано жовтий рівень")
-                                return "yellow"
-
-                        if img_level == "red" or is_explicit_red or (
-                                ("тривог" in msg or "🔴" in msg)
-                                and ("всіх областях" in msg or "по всій україні" in msg or "масштабна" in msg)
-                        ):
-                            logging.info(f"Канал {ch_url}: зафіксовано регіональну/масштабну тривогу")
-                            return "red"
-            except Exception as e:
-                logging.error(f"Помилка перевірки каналу {ch_url}: {e}")
-
-        if map_has_alert:
-            logging.info("Карта тривог показала активну тривогу без ознак жовтого рівня — повертаємо red")
-            return "red"
-
-        logging.info("Перевірка тривоги: активної тривоги не знайдено")
-        return "none"
+            logging.info("Перевірка тривоги: активної тривоги не знайдено")
+            return "none"
 
 
 def check_ivano_frankivsk_alarm() -> str:
