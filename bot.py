@@ -29,7 +29,7 @@ from aiogram.types import (
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 BOT_TOKEN = "6241822896:AAHs62SrJ6RgLv58QXqvf32AQWSNRUyWXlw"
-BOT_USERNAME = "IF_Trolleybus_Bot"
+
 ADMIN_ID = 1589200303  # ваш Telegram ID
 ALERTS_TOKEN = os.getenv("ALERTS_TOKEN", "").strip()
 
@@ -1498,7 +1498,8 @@ async def choose_transport_type(message: types.Message, state: FSMContext):
     await state.clear()
     await record_user_activity(message.from_user)
 
-    share_url = f"https://t.me/{BOT_USERNAME}"
+    bot_info = await bot.get_me()
+    share_url = f"https://t.me/{bot_info.username}"
     share_text = (
         "🚎 Зручний бот з розкладом тролейбусів та автобусів Івано-Франківська! "
         "Нагадує про прибуття на зупинку та враховує тривоги:"
