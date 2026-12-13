@@ -1,5 +1,6 @@
 from io import BytesIO
 import re
+from urllib.parse import quote
 from bs4 import BeautifulSoup
 from PIL import Image
 import web
@@ -28,6 +29,7 @@ from aiogram.types import (
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 BOT_TOKEN = "6241822896:AAHs62SrJ6RgLv58QXqvf32AQWSNRUyWXlw"
+BOT_USERNAME = "IF_Trolleybus_Bot"
 ADMIN_ID = 1589200303  # ваш Telegram ID
 ALERTS_TOKEN = os.getenv("ALERTS_TOKEN", "").strip()
 
@@ -1495,11 +1497,22 @@ def get_next_arrival_info(dict_key, dir_id, stop_idx):
 async def choose_transport_type(message: types.Message, state: FSMContext):
     await state.clear()
     await record_user_activity(message.from_user)
+
+    share_url = f"https://t.me/{BOT_USERNAME}"
+    share_text = (
+        "🚎 Зручний бот з розкладом тролейбусів та автобусів Івано-Франківська! "
+        "Нагадує про прибуття на зупинку та враховує тривоги:"
+    )
+    tg_share_link = f"https://t.me/share/url?url={quote(share_url)}&text={quote(share_text)}"
+
     buttons = [
         [
             InlineKeyboardButton(text="🚎 Тролейбуси", callback_data="type:trolley"),
-            InlineKeyboardButton(text="🚌 Автобуси", callback_data="type:bus")
-        ]
+            InlineKeyboardButton(text="🚌 Автобуси", callback_data="type:bus"),
+        ],
+        [
+            InlineKeyboardButton(text="📤 Поділитися ботом", url=tg_share_link),
+        ],
     ]
     await message.answer("Оберіть вид транспорту:", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
 
