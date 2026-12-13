@@ -94,10 +94,10 @@ def _format_user_label(user_id: str, info: dict) -> str:
     username = info.get("username")
     full_name = info.get("full_name")
     if username:
-        return f"@{username} (`{user_id}`)"
+        return f"@{username} ({user_id})"
     if full_name:
-        return f"{full_name} (`{user_id}`)"
-    return f"`{user_id}`"
+        return f"{full_name} ({user_id})"
+    return f"{user_id}"
 
 
 async def record_user_activity(user: types.User):
@@ -127,12 +127,11 @@ async def record_user_activity(user: types.User):
                 await bot.send_message(
                     chat_id=ADMIN_ID,
                     text=(
-                        f"🆕 **Новий користувач у боті!**\n"
+                        f"🆕 Новий користувач у боті!\n"
                         f"👤 {label}\n"
                         f"🕒 Час: {now_str}\n"
-                        f"👥 Всього користувачів: **{len(users_data)}**"
+                        f"👥 Всього користувачів: {len(users_data)}"
                     ),
-                    parse_mode="Markdown",
                 )
             except Exception as e:
                 logging.error(f"Не вдалося надіслати сповіщення про нового користувача {user_id}: {e}")
@@ -141,11 +140,10 @@ async def record_user_activity(user: types.User):
                 await bot.send_message(
                     chat_id=ADMIN_ID,
                     text=(
-                        f"♻️ **Користувач повернувся до бота!**\n"
+                        f"♻️ Користувач повернувся до бота!\n"
                         f"👤 {label}\n"
                         f"🕒 Час: {now_str}"
                     ),
-                    parse_mode="Markdown",
                 )
             except Exception as e:
                 logging.error(f"Не вдалося надіслати сповіщення про повернення користувача {user_id}: {e}")
@@ -177,11 +175,10 @@ async def handle_my_chat_member(event: ChatMemberUpdated):
                 await bot.send_message(
                     chat_id=ADMIN_ID,
                     text=(
-                        f"🚪 **Користувач зупинив/заблокував бота**\n"
+                        f"🚪 Користувач зупинив/заблокував бота\n"
                         f"👤 {label}\n"
                         f"🕒 Час: {now_str}"
                     ),
-                    parse_mode="Markdown",
                 )
             except Exception as e:
                 logging.error(f"Не вдалося надіслати сповіщення про вихід користувача {user_id}: {e}")
@@ -341,8 +338,8 @@ async def cmd_eway_check(message: types.Message):
     await message.answer(res)
 
 
-async def _broadcast_to_users(text: str) -> tuple[int, int]:
-    """Розсилає повідомлення всім активним користувачам. Повертає (успішно, помилок)."""
+async def _broadcast_to_users(text: str, pin_message: bool = True) -> tuple[int, int]:
+    """Розсилає повідомлення всім активним користувачам та за потреби закріплює його."""
     all_ids = set(users_data.keys()) | set(subscriptions.keys())
     sent = 0
     failed = 0
@@ -350,13 +347,41 @@ async def _broadcast_to_users(text: str) -> tuple[int, int]:
         if users_data.get(uid, {}).get("active") is False:
             continue
         try:
-            await bot.send_message(chat_id=int(uid), text=text)
+            msg = await bot.send_message(chat_id=int(uid), text=text)
+            if pin_message:
+                try:
+                    await bot.pin_chat_message(
+                        chat_id=int(uid),
+                        message_id=msg.message_id,
+                        disable_notification=True,
+                    )
+                except Exception as pin_err:
+                    logging.warning(f"Не вдалося закріпити повідомлення для {uid}: {pin_err}")
             sent += 1
             await asyncio.sleep(0.05)
         except Exception as e:
             failed += 1
             logging.warning(f"Не вдалося надіслати розсилку {uid}: {e}")
     return sent, failed
+
+
+@dp.message(Command("unpin_all"))
+async def cmd_unpin_all(message: types.Message):
+    """Відкріплює закріплені повідомлення у чатах активних користувачів (лише для адміна)."""
+    if not ADMIN_ID or message.from_user.id != ADMIN_ID:
+        return
+    all_ids = set(users_data.keys()) | set(subscriptions.keys())
+    unpinned = 0
+    for uid in all_ids:
+        if users_data.get(uid, {}).get("active") is False:
+            continue
+        try:
+            await bot.unpin_all_chat_messages(chat_id=int(uid))
+            unpinned += 1
+            await asyncio.sleep(0.05)
+        except Exception as e:
+            logging.warning(f"Не вдалося відкріпити повідомлення для {uid}: {e}")
+    await message.answer(f"📌 Відкріплено повідомлення у чатах: {unpinned}")
 
 
 @dp.message(Command("news"))
@@ -373,12 +398,12 @@ async def cmd_news(message: types.Message, state: FSMContext):
         await state.update_data(broadcast_text=broadcast_text)
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [
-                InlineKeyboardButton(text="✅ Надіслати всім", callback_data="news:send"),
+                InlineKeyboardButton(text="✅ Надіслати і закріпити всім", callback_data="news:send"),
                 InlineKeyboardButton(text="❌ Скасувати", callback_data="news:cancel"),
             ]
         ])
         await message.answer(
-            f"📢 Попередній перегляд розсилки:\n\n{broadcast_text}\n\nНадіслати всім користувачам?",
+            f"📢 Попередній перегляд розсилки (повідомлення буде закріплено в чатах):\n\n{broadcast_text}\n\nНадіслати всім користувачам?",
             reply_markup=kb,
         )
         return
@@ -388,7 +413,7 @@ async def cmd_news(message: types.Message, state: FSMContext):
         [InlineKeyboardButton(text="❌ Скасувати", callback_data="news:cancel")]
     ])
     await message.answer(
-        "📢 Введіть текст повідомлення, яке потрібно надіслати всім користувачам бота:",
+        "📢 Введіть текст повідомлення, яке потрібно надіслати та закріпити всім користувачам бота:",
         reply_markup=kb,
     )
 
@@ -408,12 +433,12 @@ async def receive_news_text(message: types.Message, state: FSMContext):
     await state.update_data(broadcast_text=broadcast_text)
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [
-            InlineKeyboardButton(text="✅ Надіслати всім", callback_data="news:send"),
+            InlineKeyboardButton(text="✅ Надіслати і закріпити всім", callback_data="news:send"),
             InlineKeyboardButton(text="❌ Скасувати", callback_data="news:cancel"),
         ]
     ])
     await message.answer(
-        f"📢 Попередній перегляд розсилки:\n\n{broadcast_text}\n\nНадіслати всім користувачам?",
+        f"📢 Попередній перегляд розсилки (повідомлення буде закріплено в чатах):\n\n{broadcast_text}\n\nНадіслати всім користувачам?",
         reply_markup=kb,
     )
 
@@ -433,11 +458,11 @@ async def confirm_news_send(callback: types.CallbackQuery, state: FSMContext):
         return
 
     await callback.answer("Розсилаю...")
-    await callback.message.edit_text("⏳ Надсилаю повідомлення користувачам...")
-    sent, failed = await _broadcast_to_users(broadcast_text)
+    await callback.message.edit_text("⏳ Надсилаю та закріплюю повідомлення користувачам...")
+    sent, failed = await _broadcast_to_users(broadcast_text, pin_message=True)
     await callback.message.edit_text(
         f"✅ Розсилку завершено!\n"
-        f"📨 Доставлено: {sent}\n"
+        f"📨 Доставлено та закріплено: {sent}\n"
         f"⚠️ Не доставлено (заблокували бота): {failed}"
     )
 
@@ -637,11 +662,10 @@ async def start_feedback(message: types.Message, state: FSMContext):
 
     await state.set_state(FeedbackState.waiting_feedback)
     await message.answer(
-        "💬 **Напишіть ваш відгук або пропозицію**\n"
+        "💬 Напишіть ваш відгук або пропозицію\n"
         "Поділіться враженнями від роботи бота, зауваженнями щодо розкладів чи ідеями для покращення. "
         "Надішліть текст одним повідомленням:",
         reply_markup=cancel_feedback_kb(),
-        parse_mode="Markdown",
     )
 
 
@@ -670,7 +694,7 @@ async def start_admin_reply(callback: types.CallbackQuery, state: FSMContext):
 
     username = item.get("username")
     full_name = item.get("full_name")
-    who = f"@{username} (`{target_user_id}`)" if username else f"{full_name or target_user_id} (`{target_user_id}`)"
+    who = f"@{username} ({target_user_id})" if username else f"{full_name or target_user_id} ({target_user_id})"
 
     await state.set_state(FeedbackState.waiting_reply)
     await state.update_data(
@@ -681,12 +705,11 @@ async def start_admin_reply(callback: types.CallbackQuery, state: FSMContext):
 
     await callback.answer()
     await callback.message.answer(
-        f"✍️ **Відповідь на відгук #{idx + 1}**\n"
+        f"✍️ Відповідь на відгук #{idx + 1}\n"
         f"👤 Кому: {who}\n"
-        f"💬 Відгук: _{item.get('text', '')}_\n\n"
+        f"💬 Відгук: {item.get('text', '')}\n\n"
         f"Напишіть текст відповіді одним повідомленням:",
         reply_markup=cancel_feedback_kb(),
-        parse_mode="Markdown",
     )
 
 
@@ -707,7 +730,7 @@ async def send_admin_reply(message: types.Message, state: FSMContext):
 
     data = await state.get_data()
     target_user_id = data.get("reply_to_user_id")
-    who = data.get("reply_to_label", f"`{target_user_id}`")
+    who = data.get("reply_to_label", f"{target_user_id}")
     await state.clear()
 
     if not target_user_id:
@@ -718,22 +741,19 @@ async def send_admin_reply(message: types.Message, state: FSMContext):
         await bot.send_message(
             chat_id=int(target_user_id),
             text=(
-                f"📩 **Відповідь від адміністратора бота:**\n\n"
+                f"📩 Відповідь від адміністратора бота:\n\n"
                 f"{reply_text}"
             ),
-            parse_mode="Markdown",
         )
         await message.answer(
             f"✅ Відповідь надіслано користувачу {who}.",
             reply_markup=main_menu_kb(),
-            parse_mode="Markdown",
         )
     except Exception as e:
         logging.error(f"Не вдалося надіслати відповідь користувачу {target_user_id}: {e}")
         await message.answer(
             f"❌ Не вдалося доставити повідомлення користувачу {who} (можливо, він заблокував бота).",
             reply_markup=main_menu_kb(),
-            parse_mode="Markdown",
         )
 
 
@@ -772,9 +792,8 @@ async def receive_feedback(message: types.Message, state: FSMContext):
     await state.clear()
 
     await message.answer(
-        "🙏 **Дякуємо за ваш відгук!** Ми обов'язково врахуємо його при подальшому розвитку бота.",
+        "🙏 Дякуємо за ваш відгук! Ми обов'язково врахуємо його при подальшому розвитку бота.",
         reply_markup=main_menu_kb(),
-        parse_mode="Markdown",
     )
 
     if ADMIN_ID:
@@ -786,13 +805,12 @@ async def receive_feedback(message: types.Message, state: FSMContext):
             await bot.send_message(
                 chat_id=ADMIN_ID,
                 text=(
-                    f"💬 **Новий відгук!**\n"
-                    f"👤 Від: {user_label} (`{user.id}`)\n"
+                    f"💬 Новий відгук!\n"
+                    f"👤 Від: {user_label} ({user.id})\n"
                     f"🕒 Час: {now_str}\n\n"
                     f"{feedback_text}"
                 ),
                 reply_markup=reply_kb,
-                parse_mode="Markdown",
             )
         except Exception as e:
             logging.error(f"Не вдалося переслати відгук адміну {ADMIN_ID}: {e}")
@@ -818,10 +836,9 @@ async def start_admin_reply_by_uid(callback: types.CallbackQuery, state: FSMCont
     await state.update_data(reply_to_user_id=target_user_id, reply_to_label=who)
     await callback.answer()
     await callback.message.answer(
-        f"✍️ **Відповідь користувачу** {who}\n"
+        f"✍️ Відповідь користувачу {who}\n"
         f"Напишіть текст відповіді одним повідомленням:",
         reply_markup=cancel_feedback_kb(),
-        parse_mode="Markdown",
     )
 
 
@@ -978,6 +995,22 @@ def _check_alarm_sync() -> str:
         "год",
         "хв",
     )
+    weather_keywords = (
+        "погод",
+        "метео",
+        "гідромет",
+        "ожелед",
+        "ожеледиц",
+        "вітер",
+        "порив",
+        "сніг",
+        "снігопад",
+        "дощ",
+        "мороз",
+        "туман",
+        "опад",
+        "температур",
+    )
     alarm_context_keywords = (
         "повітряна тривога",
         "тривог",
@@ -1000,6 +1033,13 @@ def _check_alarm_sync() -> str:
         return power_hits >= 2 or ("черг" in text_low and "світл" in text_low) or (
             "графік" in text_low and "світл" in text_low)
 
+    def _is_weather_alert_msg(text_low: str) -> bool:
+        has_weather = any(w in text_low for w in weather_keywords)
+        has_alarm_cue = any(
+            w in text_low for w in ("повітряна тривога", "тривог", "відбій", "ракет", "бпла", "шахед", "дрон")
+        )
+        return has_weather and not has_alarm_cue
+
     for ch_url in channels:
         try:
             resp = requests.get(ch_url, headers=headers, timeout=10)
@@ -1013,7 +1053,7 @@ def _check_alarm_sync() -> str:
                     text_div = msg_div.select_one("div.tgme_widget_message_text")
                     msg = text_div.get_text(" ", strip=True).lower() if text_div else ""
 
-                    if _is_power_schedule_msg(msg):
+                    if _is_power_schedule_msg(msg) or _is_weather_alert_msg(msg):
                         continue
 
                     img_level = None
@@ -1059,7 +1099,7 @@ def _check_alarm_sync() -> str:
                     text_div = msg_div.select_one("div.tgme_widget_message_text")
                     msg = text_div.get_text(" ", strip=True).lower() if text_div else ""
 
-                    if _is_power_schedule_msg(msg):
+                    if _is_power_schedule_msg(msg) or _is_weather_alert_msg(msg):
                         continue
 
                     img_level = None
