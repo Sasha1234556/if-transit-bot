@@ -28,12 +28,7 @@ from aiogram.types import (
 )
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-<<<<<<< HEAD
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-=======
-BOT_TOKEN = "6241822896:AAHs62SrJ6RgLv58QXqvf32AQWSNRUyWXlw"
->>>>>>> 0783309f7af03a6ef88b75e9a5898cf70a667511
-
 ADMIN_ID = 1589200303  # ваш Telegram ID
 ALERTS_TOKEN = os.getenv("ALERTS_TOKEN", "").strip()
 
