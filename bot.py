@@ -37,7 +37,13 @@ SCHEDULES_FILE = "schedules.json"
 SUBS_FILE = "subscriptions.json"
 EWAY_CHANNEL_URL = "https://t.me/s/eway_frankivsk"
 
-MENU_BUTTONS = ["🚎 Маршрути", "🔔 Мої зупинки", "🗺 Онлайн-карта", "💬 Відгуки"]
+MENU_BUTTONS = [
+    "🚎 Маршрути",
+    "🔔 Мої зупинки",
+    "🗺 Онлайн-карта",
+    "💬 Відгуки",
+    "📢 Канал бота",
+]
 
 logging.basicConfig(level=logging.INFO)
 bot = Bot(token=BOT_TOKEN)
@@ -495,11 +501,11 @@ def main_menu_kb():
     return ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text="🚎 Маршрути"), KeyboardButton(text="🔔 Мої зупинки")],
-            [KeyboardButton(text="🗺 Онлайн-карта"), KeyboardButton(text="💬 Відгуки")]
+            [KeyboardButton(text="🗺 Онлайн-карта"), KeyboardButton(text="💬 Відгуки")],
+            [KeyboardButton(text="📢 Канал бота")],
         ],
         resize_keyboard=True,
     )
-
 
 def cancel_feedback_kb():
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -641,6 +647,17 @@ async def cmd_start(message: types.Message, state: FSMContext):
         parse_mode="Markdown",
     )
 
+@dp.message(F.text == "📢 Канал бота")
+async def open_bot_channel(message: types.Message, state: FSMContext):
+    await state.clear()
+    await record_user_activity(message.from_user)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📣 Перейти в канал", url="https://t.me/if_transit_news")]
+    ])
+    await message.answer(
+        "Оголошення, новини та попередження про збої публікуємо тут:",
+        reply_markup=kb,
+    )
 
 @dp.message(F.text == "🗺 Онлайн-карта")
 async def open_map_links(message: types.Message, state: FSMContext):
