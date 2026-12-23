@@ -652,7 +652,7 @@ async def open_bot_channel(message: types.Message, state: FSMContext):
     await state.clear()
     await record_user_activity(message.from_user)
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📣 Перейти в канал", url="https://t.me/if_transit_news")]
+        [InlineKeyboardButton(text="📣 Перейти в канал", url="https://t.me/i37cQ1EBblc2ZThi")]
     ])
     await message.answer(
         "Оголошення, новини та попередження про збої публікуємо тут:",
