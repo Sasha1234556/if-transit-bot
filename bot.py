@@ -39,6 +39,7 @@ EWAY_CHANNEL_URL = "https://t.me/s/eway_frankivsk"
 
 MENU_BUTTONS = [
     "🚎 Маршрути",
+    "🚌 Зупинки (маршрутки)"
     "🔔 Мої зупинки",
     "🗺 Онлайн-карта",
     "💬 Відгуки",
@@ -62,7 +63,166 @@ class FeedbackState(StatesGroup):
 class BroadcastState(StatesGroup):
     waiting_text = State()
     confirm_send = State()
+class BusStopLookupState(StatesGroup):
+    waiting_keyword = State()
 
+
+def _normalize_stop_text(text: str) -> str:
+    cleaned = text.lower()
+    cleaned = re.sub(
+        r"\b(вул\.?|вулиця|просп\.?|проспект|пл\.?|площа|зуп\.?|зупинка|м-н|с\.)\b",
+        " ",
+        cleaned,
+    )
+    cleaned = re.sub(r"[\"«»'’`.,()-]+", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _get_bus_upcoming(dict_key: str, dir_id: int, stop_idx: int, limit: int = 3) -> list[tuple[str, int]]:
+    now = datetime.now(KYIV_TZ)
+    day_key = "weekends" if now.weekday() >= 5 else "workdays"
+
+    route_data = schedules.get(dict_key, [])
+    if not route_data or dir_id >= len(route_data):
+        return []
+    direction = route_data[dir_id]
+    stops = direction.get("stops", [])
+    if stop_idx >= len(stops):
+        return []
+
+    offset = stops[stop_idx]["offset"]
+    dep_list = direction.get(day_key, [])
+    now_min = now.hour * 60 + now.minute
+
+    upcoming = []
+    for dep_str in dep_list:
+        h, m = map(int, dep_str.split(":"))
+        arr_min = h * 60 + m + offset
+        if arr_min >= now_min:
+            diff = arr_min - now_min
+            arr_str = f"{(arr_min // 60) % 24:02d}:{arr_min % 60:02d}"
+            upcoming.append((arr_str, diff))
+            if len(upcoming) >= limit:
+                break
+    return upcoming
+
+
+@dp.message(F.text == "🚌 Зупинки (маршрутки)")
+async def ask_bus_stop_keyword(message: types.Message, state: FSMContext):
+    await state.clear()
+    await record_user_activity(message.from_user)
+    await state.set_state(BusStopLookupState.waiting_keyword)
+    await message.answer(
+        "Яку саме вам потрібно зупинку? Уведіть ключову букву чи слово цієї зупинки "
+        "(наприклад: `леп` або `симон`).",
+        parse_mode="Markdown",
+    )
+
+
+@dp.message(BusStopLookupState.waiting_keyword, F.text & ~F.text.startswith("/"))
+async def show_matching_bus_stops(message: types.Message, state: FSMContext):
+    if message.text in MENU_BUTTONS:
+        await state.clear()
+        raise SkipHandler
+
+    raw_q = message.text.strip()
+    norm_q = _normalize_stop_text(raw_q)
+    if not norm_q:
+        await message.answer("Уведіть хоча б одну букву або слово назви зупинки.")
+        return
+
+    # Збираємо унікальні повні назви зупинок саме з маршруток (bus_*)
+    unique_names: dict[str, str] = {}
+    for r_key, directions in schedules.items():
+        if not r_key.startswith("bus_"):
+            continue
+        for direction in directions:
+            for stop in direction.get("stops", []):
+                full_name = stop["name"]
+                norm_name = _normalize_stop_text(full_name)
+                if norm_q in norm_name or raw_q.lower() in full_name.lower():
+                    key = re.sub(r"\s+", " ", full_name.strip().lower())
+                    unique_names.setdefault(key, full_name.strip())
+
+    if not unique_names:
+        await message.answer(
+            f"За запитом «{raw_q}» зупинок маршруток не знайдено. Спробуйте інше слово або букву."
+        )
+        return
+
+    names_list = sorted(unique_names.values(), key=str.lower)[:12]
+    await state.update_data(lookup_candidates=names_list)
+
+    buttons = [
+        [InlineKeyboardButton(text=f"🚏 {name}", callback_data=f"bus_pick:{i}")]
+        for i, name in enumerate(names_list)
+    ]
+    await message.answer(
+        f"Знайшов зупинки за запитом «{raw_q}». Оберіть повну назву:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+    )
+
+
+@dp.callback_query(F.data.startswith("bus_pick:"))
+async def show_bus_arrivals_for_picked_stop(callback: types.CallbackQuery, state: FSMContext):
+    try:
+        idx = int(callback.data.split(":", 1)[1])
+    except (IndexError, ValueError):
+        await callback.answer("Некоректний вибір", show_alert=True)
+        return
+
+    data = await state.get_data()
+    candidates = data.get("lookup_candidates") or []
+    if idx < 0 or idx >= len(candidates):
+        await callback.answer("Список застарів, введіть запит ще раз.", show_alert=True)
+        return
+
+    picked_name = candidates[idx]
+    picked_norm = _normalize_stop_text(picked_name)
+
+    arrivals_rows = []
+    for r_key, directions in schedules.items():
+        if not r_key.startswith("bus_"):
+            continue
+        route_num = r_key.replace("bus_", "")
+        for dir_idx, direction in enumerate(directions):
+            for stop_idx, stop in enumerate(direction.get("stops", [])):
+                if _normalize_stop_text(stop["name"]) == picked_norm:
+                    upcoming = _get_bus_upcoming(r_key, dir_idx, stop_idx, limit=3)
+                    first_diff = upcoming[0][1] if upcoming else 10**9
+                    arrivals_rows.append((first_diff, route_num, dir_idx, stop_idx, upcoming))
+
+    await state.clear()
+    arrivals_rows.sort(key=lambda x: x[0])
+
+    if not arrivals_rows:
+        await callback.message.edit_text(f"🚏 **{picked_name}**\n\nНайближчих маршруток не знайдено.", parse_mode="Markdown")
+        await callback.answer()
+        return
+
+    lines = [f"🚏 **{picked_name}**\nНайближчі маршрутки:\n"]
+    remind_buttons = []
+    seen_routes = set()
+
+    for _, route_num, dir_idx, stop_idx, upcoming in arrivals_rows:
+        if upcoming:
+            times_txt = ", ".join(f"{t} (через {d} хв)" for t, d in upcoming)
+        else:
+            times_txt = "сьогодні рейсів більше немає"
+        lines.append(f"🚌 **№{route_num}** — {times_txt}")
+
+        if route_num not in seen_routes and len(remind_buttons) < 6:
+            seen_routes.add(route_num)
+            remind_buttons.append([
+                InlineKeyboardButton(
+                    text=f"🔔 Нагадувати про №{route_num}",
+                    callback_data=f"stop:b:{route_num}:{dir_idx}:{stop_idx}",
+                )
+            ])
+
+    kb = InlineKeyboardMarkup(inline_keyboard=remind_buttons) if remind_buttons else None
+    await callback.message.edit_text("\n".join(lines), reply_markup=kb, parse_mode="Markdown")
+    await callback.answer()
 
 MIN_REMIND = 1
 MAX_REMIND = 60
@@ -500,7 +660,7 @@ map_keyboard = InlineKeyboardMarkup(inline_keyboard=[
 def main_menu_kb():
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text="🚎 Маршрути"), KeyboardButton(text="🔔 Мої зупинки")],
+            [KeyboardButton(text="🚎 Маршрути"), KeyboardButton(text="🔔 Мої зупинки"), KeyboardButton(text="🚌 Зупинки (маршрутки)")],
             [KeyboardButton(text="🗺 Онлайн-карта"), KeyboardButton(text="💬 Відгуки")],
             [KeyboardButton(text="📢 Канал бота")],
         ],
